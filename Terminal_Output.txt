@@ -1,0 +1,2591 @@
+-- [[ LocalScript: AutoFarmAmuletFullMenuWideScan (Clean Syntax + Strict x4 Filter) ]]
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local TrainingConfig = { MaxClicksPerSec = 8 }
+pcall(function()
+	TrainingConfig = require(ReplicatedStorage:WaitForChild("TrainingConfig", 3)) or TrainingConfig
+end)
+
+local SkillConfig = { Slots = 4, KeyNames = { "Z", "X", "C", "V" }, Skills = {} }
+pcall(function()
+	SkillConfig = require(ReplicatedStorage:WaitForChild("SkillConfig", 3)) or SkillConfig
+end)
+
+local SoundFX = nil
+pcall(function()
+	SoundFX = require(ReplicatedStorage:WaitForChild("SianUI"):WaitForChild("SoundFX", 2))
+end)
+
+local TrainingRemotes = ReplicatedStorage:FindFirstChild("TrainingRemotes")
+local TrainFn = TrainingRemotes and TrainingRemotes:FindFirstChild("TrainFn")
+local TrainEvent = TrainingRemotes and TrainingRemotes:FindFirstChild("TrainEvent")
+local SkillFn = TrainingRemotes and TrainingRemotes:FindFirstChild("SkillFn")
+local SkillEvent = TrainingRemotes and TrainingRemotes:FindFirstChild("SkillEvent")
+
+local Config = {
+	MenuTitle = "ฟามพระออโต้",
+	HoldEDuration = 2.0,
+	SpotStayDuration = 10.0,
+	FlySpeed = 45,
+	FlyStepDistance = 5.0,
+	BurrowMode = true,
+	BurrowDepth = 5.5,
+	ScanMaxDistance = 50000,
+	ApproachOffset = 2.2,
+	VisitedExpireSeconds = 25,
+	FarmTargetCount = 10,
+	PauseAfterReturn = false,
+	AutoDigBonus = true,
+
+	DigClickDelay = 0.28,
+	DigBonusWaitAfterClick = 0.65,
+	DigStepPause = 0.14,
+
+	BossDollBuyTarget = 10,
+	BossDollUseTarget = 10,
+	BossDollUseInterval = 2.0,
+
+	LoopDelay = 0.06,
+	ZonePadding = 8,
+	ActionCooldown = 0.08,
+	PushPinScanDelay = 0.08,
+	RouteMinSlot = 1,
+	RouteMaxSlot = 9,
+
+	SafeEnabled = true,
+	SafeHealthThreshold = 0.10,
+	SafeSkyHeight = 140,
+	SafeFullThreshold = 0.99,
+
+	ChantCPS = math.min(8, TrainingConfig.MaxClicksPerSec or 8),
+	SprintBaseWalk = 28,
+	NormalWalk = 16,
+	SprintFOV = 82,
+	NormalFOV = 70,
+}
+
+local AutoState = {
+	Enabled = false,
+	AutoScanSpawn = true,
+	AutoPushPin = true,
+	SmartPinAlign = true,
+	AutoInspectReal = false,
+	AutoClickLens = false,
+	AutoChant = false,
+	AutoShoo = true,
+	AutoCast = false,
+	CastSlot = { [1] = false, [2] = false, [3] = false, [4] = false },
+	AutoSprint = false,
+	SafeRestartGuard = true,
+	TradeAlert = true,
+
+	AutoKillSaming = false,
+	TrainModeActive = nil,
+
+	Status = "พร้อมทำงาน",
+	Busy = false,
+	IsFlying = false,
+	IsSafeHealing = false,
+	SafeReturnCFrame = nil,
+	Minimized = false,
+	MenuVisible = true,
+	ScrolledToBottom = false,
+	LastSpaceTime = 0,
+	LastPushPinScanTime = 0,
+	LastDigTime = 0,
+	LastCollectTime = 0,
+	LastDigBonusClickTime = 0,
+	DigBonusTransitionUntil = 0,
+	LastChantTime = 0,
+	LastCastTime = 0,
+	LastInspectClickTime = 0,
+	SelectedSlot = 1,
+	SavedSpots = {},
+	MarkedReturnCFrame = nil,
+	FarmedCount = 0,
+	PendingReturnToMark = false,
+	RouteIndex = 1,
+	RouteDir = 1,
+	SpotStartTime = 0,
+	CurrentSpotSlot = nil,
+	CurrentTargetKey = nil,
+	VisitedTargets = {},
+	ClickedBoardKeys = {},
+	ClickedLensKeys = {},
+	TileClues = {},
+	PendingClueTile = nil,
+
+	TrainState = {},
+	Cooldowns = {},
+	Buffs = {},
+}
+
+-- ======================
+-- 1. UI สำหรับมือถือ & คอม
+-- ======================
+if playerGui:FindFirstChild("AutoFarmAmuletGui") then
+	playerGui.AutoFarmAmuletGui:Destroy()
+end
+
+local vpInit = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+local isMobileScreen = UserInputService.TouchEnabled or (vpInit.X <= 720)
+
+local FULL_WIDTH = isMobileScreen and 292 or 324
+local FULL_HEIGHT = isMobileScreen and math.clamp(vpInit.Y * 0.64, 350, 470) or 640
+local HEADER_HEIGHT = 44
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AutoFarmAmuletGui"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.DisplayOrder = 180
+screenGui.Parent = playerGui
+
+local quickToggleBtn = Instance.new("TextButton")
+quickToggleBtn.Name = "QuickToggleBtn"
+quickToggleBtn.Size = UDim2.fromOffset(122, 30)
+quickToggleBtn.Position = UDim2.new(0.02, 0, 0.025, 0)
+quickToggleBtn.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
+quickToggleBtn.Text = "ออโต้ : ปิด"
+quickToggleBtn.TextColor3 = Color3.fromRGB(255, 224, 130)
+quickToggleBtn.Font = Enum.Font.GothamBold
+quickToggleBtn.TextSize = 12
+quickToggleBtn.Parent = screenGui
+Instance.new("UICorner", quickToggleBtn).CornerRadius = UDim.new(0, 8)
+local quickStroke = Instance.new("UIStroke", quickToggleBtn)
+quickStroke.Color = Color3.fromRGB(235, 176, 56)
+quickStroke.Thickness = 1.2
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.fromOffset(FULL_WIDTH, FULL_HEIGHT)
+mainFrame.Position = UDim2.new(0.02, 0, 0.095, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(11, 13, 18)
+mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = true
+mainFrame.Parent = screenGui
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 14)
+
+local mainStroke = Instance.new("UIStroke", mainFrame)
+mainStroke.Color = Color3.fromRGB(235, 176, 56)
+mainStroke.Thickness = 1.35
+mainStroke.Transparency = 0.25
+
+local mainGrad = Instance.new("UIGradient", mainFrame)
+mainGrad.Rotation = 90
+mainGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(18, 20, 28)),
+	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(12, 14, 20)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(8, 10, 14)),
+})
+
+local headerBar = Instance.new("Frame")
+headerBar.Name = "HeaderBar"
+headerBar.Size = UDim2.new(1, 0, 0, HEADER_HEIGHT)
+headerBar.BackgroundColor3 = Color3.fromRGB(16, 18, 25)
+headerBar.BorderSizePixel = 0
+headerBar.Parent = mainFrame
+Instance.new("UICorner", headerBar).CornerRadius = UDim.new(0, 14)
+
+local headerDivider = Instance.new("Frame")
+headerDivider.Size = UDim2.new(1, -16, 0, 1)
+headerDivider.Position = UDim2.new(0, 8, 1, -1)
+headerDivider.BackgroundColor3 = Color3.fromRGB(235, 176, 56)
+headerDivider.BackgroundTransparency = 0.65
+headerDivider.BorderSizePixel = 0
+headerDivider.Parent = headerBar
+
+local badgeDot = Instance.new("Frame")
+badgeDot.Size = UDim2.fromOffset(9, 9)
+badgeDot.Position = UDim2.new(0, 13, 0.5, -4)
+badgeDot.BackgroundColor3 = Color3.fromRGB(110, 118, 136)
+badgeDot.BorderSizePixel = 0
+badgeDot.Parent = headerBar
+Instance.new("UICorner", badgeDot).CornerRadius = UDim.new(1, 0)
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -172, 1, 0)
+titleLabel.Position = UDim2.fromOffset(26, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = Config.MenuTitle
+titleLabel.TextColor3 = Color3.fromRGB(255, 226, 132)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 13
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = headerBar
+
+local jumpScrollBtn = Instance.new("TextButton")
+jumpScrollBtn.Size = UDim2.fromOffset(26, 26)
+jumpScrollBtn.Position = UDim2.new(1, -118, 0.5, -13)
+jumpScrollBtn.BackgroundColor3 = Color3.fromRGB(34, 42, 60)
+jumpScrollBtn.Text = "v"
+jumpScrollBtn.TextColor3 = Color3.fromRGB(150, 215, 255)
+jumpScrollBtn.Font = Enum.Font.GothamBold
+jumpScrollBtn.TextSize = 12
+jumpScrollBtn.Parent = headerBar
+Instance.new("UICorner", jumpScrollBtn).CornerRadius = UDim.new(0, 7)
+
+local keyHintBadge = Instance.new("TextLabel")
+keyHintBadge.Size = UDim2.fromOffset(26, 26)
+keyHintBadge.Position = UDim2.new(1, -88, 0.5, -13)
+keyHintBadge.BackgroundColor3 = Color3.fromRGB(26, 29, 39)
+keyHintBadge.Text = "RC"
+keyHintBadge.TextColor3 = Color3.fromRGB(235, 176, 56)
+keyHintBadge.Font = Enum.Font.Code
+keyHintBadge.TextSize = 10
+keyHintBadge.Parent = headerBar
+Instance.new("UICorner", keyHintBadge).CornerRadius = UDim.new(0, 7)
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.fromOffset(26, 26)
+minBtn.Position = UDim2.new(1, -58, 0.5, -13)
+minBtn.BackgroundColor3 = Color3.fromRGB(28, 32, 43)
+minBtn.Text = "-"
+minBtn.TextColor3 = Color3.fromRGB(220, 226, 240)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 16
+minBtn.Parent = headerBar
+Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 7)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(26, 26)
+closeBtn.Position = UDim2.new(1, -29, 0.5, -13)
+closeBtn.BackgroundColor3 = Color3.fromRGB(158, 38, 38)
+closeBtn.Text = "x"
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 16
+closeBtn.Parent = headerBar
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 7)
+
+do
+	local dragging, dragStart, startPos = false, Vector2.zero, UDim2.new()
+	headerBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = mainFrame.Position
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			mainFrame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+end
+
+local contentHolder = Instance.new("ScrollingFrame")
+contentHolder.Name = "ContentHolder"
+contentHolder.Size = UDim2.new(1, -10, 1, -(HEADER_HEIGHT + 8))
+contentHolder.Position = UDim2.fromOffset(5, HEADER_HEIGHT + 4)
+contentHolder.BackgroundTransparency = 1
+contentHolder.BorderSizePixel = 0
+contentHolder.ScrollingDirection = Enum.ScrollingDirection.Y
+contentHolder.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
+contentHolder.ScrollBarThickness = isMobileScreen and 8 or 6
+contentHolder.ScrollBarImageColor3 = Color3.fromRGB(235, 176, 56)
+contentHolder.AutomaticCanvasSize = Enum.AutomaticSize.Y
+contentHolder.CanvasSize = UDim2.new(0, 0, 0, 1400)
+contentHolder.Parent = mainFrame
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 8)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.Parent = contentHolder
+
+local bottomSpacer = Instance.new("Frame")
+bottomSpacer.Name = "BottomSpacer"
+bottomSpacer.Size = UDim2.new(1, 0, 0, isMobileScreen and 130 or 40)
+bottomSpacer.BackgroundTransparency = 1
+bottomSpacer.LayoutOrder = 999
+bottomSpacer.Parent = contentHolder
+
+local function updateCanvasFloor()
+	local totalContentH = listLayout.AbsoluteContentSize.Y + (isMobileScreen and 150 or 48)
+	local minFloor = math.max(totalContentH, contentHolder.AbsoluteWindowSize.Y + (isMobileScreen and 180 or 60))
+	contentHolder.CanvasSize = UDim2.new(0, 0, 0, minFloor)
+end
+
+listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updateCanvasFloor)
+contentHolder:GetPropertyChangedSignal("AbsoluteWindowSize"):Connect(updateCanvasFloor)
+task.defer(updateCanvasFloor)
+
+local function getMaxScrollY()
+	updateCanvasFloor()
+	local viewH = math.max(1, contentHolder.AbsoluteWindowSize.Y)
+	local canvasH = math.max(contentHolder.AbsoluteCanvasSize.Y, contentHolder.CanvasSize.Y.Offset)
+	return math.max(0, canvasH - viewH)
+end
+
+local function scrollToBottom()
+	task.defer(function()
+		contentHolder.CanvasPosition = Vector2.new(0, getMaxScrollY())
+		AutoState.ScrolledToBottom = true
+		jumpScrollBtn.Text = "^"
+	end)
+end
+
+local function scrollToTop()
+	task.defer(function()
+		contentHolder.CanvasPosition = Vector2.new(0, 0)
+		AutoState.ScrolledToBottom = false
+		jumpScrollBtn.Text = "v"
+	end)
+end
+
+jumpScrollBtn.MouseButton1Click:Connect(function()
+	if getMaxScrollY() <= 2 then return end
+	if contentHolder.CanvasPosition.Y >= (getMaxScrollY() - 12) then
+		scrollToTop()
+	else
+		scrollToBottom()
+	end
+end)
+
+contentHolder:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+	local maxY = getMaxScrollY()
+	if maxY > 2 and contentHolder.CanvasPosition.Y >= (maxY - 12) then
+		AutoState.ScrolledToBottom = true
+		jumpScrollBtn.Text = "^"
+	elseif contentHolder.CanvasPosition.Y <= 8 then
+		AutoState.ScrolledToBottom = false
+		jumpScrollBtn.Text = "v"
+	end
+end)
+
+local function createCard(layoutOrder, height)
+	local card = Instance.new("Frame")
+	card.Size = UDim2.new(1, -10, 0, height)
+	card.BackgroundColor3 = Color3.fromRGB(18, 21, 29)
+	card.BorderSizePixel = 0
+	card.LayoutOrder = layoutOrder
+	card.Parent = contentHolder
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 10)
+	local s = Instance.new("UIStroke", card)
+	s.Color = Color3.fromRGB(45, 51, 68)
+	s.Thickness = 1
+	s.Transparency = 0.35
+	return card
+end
+
+local function createSectionTitle(parent, text)
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -16, 0, 18)
+	lbl.Position = UDim2.fromOffset(8, 6)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = text
+	lbl.TextColor3 = Color3.fromRGB(255, 214, 125)
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextSize = 11
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = parent
+end
+
+local function makeSmallBtn(parent, y, h, text, bg, fg)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -16, 0, h)
+	btn.Position = UDim2.fromOffset(8, y)
+	btn.BackgroundColor3 = bg
+	btn.TextColor3 = fg
+	btn.Text = text
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 11
+	btn.Parent = parent
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+	return btn
+end
+
+-- การ์ด 1: ฟาร์มหลัก & ระบบออโต้
+local controlCard = createCard(1, 384)
+createSectionTitle(controlCard, "ฟาร์มหลัก & ระบบออโต้")
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(1, -16, 0, 34)
+toggleBtn.Position = UDim2.fromOffset(8, 26)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(32, 132, 76)
+toggleBtn.Text = "เริ่มฟาร์มอัตโนมัติ"
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 13
+toggleBtn.Parent = controlCard
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 8)
+
+local safeToggleBtn = makeSmallBtn(controlCard, 65, 26, "", Color3.fromRGB(68, 28, 34), Color3.fromRGB(255, 195, 200))
+local burrowBtn = makeSmallBtn(controlCard, 95, 26, "", Color3.fromRGB(48, 36, 22), Color3.fromRGB(255, 214, 148))
+local digBonusBtn = makeSmallBtn(controlCard, 125, 26, "", Color3.fromRGB(22, 56, 44), Color3.fromRGB(172, 250, 214))
+local scanModeBtn = makeSmallBtn(controlCard, 155, 26, "", Color3.fromRGB(24, 44, 72), Color3.fromRGB(185, 220, 255))
+local chantToggleBtn = makeSmallBtn(controlCard, 185, 26, "", Color3.fromRGB(26, 30, 40), Color3.fromRGB(165, 174, 196))
+local shooToggleBtn = makeSmallBtn(controlCard, 215, 26, "", Color3.fromRGB(26, 30, 40), Color3.fromRGB(165, 174, 196))
+local castToggleBtn = makeSmallBtn(controlCard, 245, 26, "", Color3.fromRGB(26, 30, 40), Color3.fromRGB(165, 174, 196))
+local sprintToggleBtn = makeSmallBtn(controlCard, 275, 26, "", Color3.fromRGB(26, 30, 40), Color3.fromRGB(165, 174, 196))
+local restartGuardBtn = makeSmallBtn(controlCard, 305, 22, "", Color3.fromRGB(26, 30, 40), Color3.fromRGB(165, 174, 196))
+local tradeAlertBtn = makeSmallBtn(controlCard, 330, 22, "", Color3.fromRGB(26, 30, 40), Color3.fromRGB(165, 174, 196))
+
+local slotCastRow = Instance.new("Frame")
+slotCastRow.Size = UDim2.new(1, -16, 0, 22)
+slotCastRow.Position = UDim2.fromOffset(8, 356)
+slotCastRow.BackgroundTransparency = 1
+slotCastRow.Parent = controlCard
+
+for idx = 1, (SkillConfig.Slots or 4) do
+	local kLabel = (SkillConfig.KeyNames and SkillConfig.KeyNames[idx]) or tostring(idx)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0.25, -4, 1, 0)
+	b.Position = UDim2.new((idx - 1) * 0.25, idx == 1 and 0 or 3, 0, 0)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 10
+	b.Parent = slotCastRow
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+
+	local function paintSlot()
+		local on = AutoState.CastSlot[idx]
+		b.Text = (on and "[ON] " or "[OFF] ") .. kLabel
+		b.BackgroundColor3 = on and Color3.fromRGB(36, 92, 168) or Color3.fromRGB(26, 30, 40)
+		b.TextColor3 = on and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(165, 174, 196)
+	end
+	paintSlot()
+	b.MouseButton1Click:Connect(function()
+		AutoState.CastSlot[idx] = not AutoState.CastSlot[idx]
+		paintSlot()
+	end)
+end
+
+-- การ์ด 2: ดันสลักช่วย & ส่องพระ
+local inspectCard = createCard(2, 166)
+createSectionTitle(inspectCard, "ดันสลักช่วย (สแกน \"ดันสลัก\") & ส่องพระ")
+
+local pushPinToggleBtn = makeSmallBtn(inspectCard, 26, 26, "", Color3.fromRGB(26, 30, 40), Color3.fromRGB(165, 174, 196))
+local smartPinAlignBtn = makeSmallBtn(inspectCard, 55, 24, "", Color3.fromRGB(26, 30, 40), Color3.fromRGB(165, 174, 196))
+local instantPushPinBtn = makeSmallBtn(inspectCard, 82, 24, "กด \"ดันสลัก\" ทันที", Color3.fromRGB(36, 112, 74), Color3.fromRGB(225, 255, 240))
+local autoInspectBtn = makeSmallBtn(inspectCard, 110, 24, "", Color3.fromRGB(26, 30, 40), Color3.fromRGB(165, 174, 196))
+local autoLensBtn = makeSmallBtn(inspectCard, 137, 24, "", Color3.fromRGB(26, 30, 40), Color3.fromRGB(165, 174, 196))
+
+-- การ์ด 3: จุดเซฟ 1-9, จุดมาร์คกลับ & ของขลัง
+local spotCard = createCard(3, 248)
+createSectionTitle(spotCard, "จุดเซฟ (1-9), จุดมาร์คกลับ & ของขลัง")
+
+local slotButtons = {}
+local slotGrid = Instance.new("Frame")
+slotGrid.Size = UDim2.new(1, -16, 0, 74)
+slotGrid.Position = UDim2.fromOffset(8, 26)
+slotGrid.BackgroundTransparency = 1
+slotGrid.Parent = spotCard
+
+local function refreshSlotButtons()
+	for i = Config.RouteMinSlot, Config.RouteMaxSlot do
+		local btn = slotButtons[i]
+		local hasSpot = AutoState.SavedSpots[i] ~= nil
+		local isSelected = (AutoState.SelectedSlot == i)
+		btn.Text = hasSpot and string.format("%d *", i) or tostring(i)
+
+		if isSelected then
+			btn.BackgroundColor3 = Color3.fromRGB(235, 176, 56)
+			btn.TextColor3 = Color3.fromRGB(12, 14, 19)
+		elseif hasSpot then
+			btn.BackgroundColor3 = Color3.fromRGB(26, 54, 42)
+			btn.TextColor3 = Color3.fromRGB(182, 250, 214)
+		else
+			btn.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
+			btn.TextColor3 = Color3.fromRGB(165, 174, 196)
+		end
+	end
+end
+
+for i = Config.RouteMinSlot, Config.RouteMaxSlot do
+	local col = (i - 1) % 3
+	local row = math.floor((i - 1) / 3)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1/3, -4, 1/3, -4)
+	btn.Position = UDim2.new(col/3, col == 0 and 0 or 2, row/3, row == 0 and 0 or 2)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.Parent = slotGrid
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+	slotButtons[i] = btn
+
+	btn.MouseButton1Click:Connect(function()
+		AutoState.SelectedSlot = i
+		refreshSlotButtons()
+	end)
+end
+refreshSlotButtons()
+
+local saveSpotBtn = Instance.new("TextButton")
+saveSpotBtn.Size = UDim2.new(0.5, -10, 0, 26)
+saveSpotBtn.Position = UDim2.fromOffset(8, 106)
+saveSpotBtn.BackgroundColor3 = Color3.fromRGB(214, 152, 38)
+saveSpotBtn.Text = "เซฟจุด"
+saveSpotBtn.TextColor3 = Color3.fromRGB(14, 16, 22)
+saveSpotBtn.Font = Enum.Font.GothamBold
+saveSpotBtn.TextSize = 11
+saveSpotBtn.Parent = spotCard
+Instance.new("UICorner", saveSpotBtn).CornerRadius = UDim.new(0, 7)
+
+local tpSpotBtn = Instance.new("TextButton")
+tpSpotBtn.Size = UDim2.new(0.5, -10, 0, 26)
+tpSpotBtn.Position = UDim2.new(0.5, 2, 0, 106)
+tpSpotBtn.BackgroundColor3 = Color3.fromRGB(32, 64, 112)
+tpSpotBtn.Text = "บินไปจุด"
+tpSpotBtn.TextColor3 = Color3.fromRGB(235, 245, 255)
+tpSpotBtn.Font = Enum.Font.GothamBold
+tpSpotBtn.TextSize = 11
+tpSpotBtn.Parent = spotCard
+Instance.new("UICorner", tpSpotBtn).CornerRadius = UDim.new(0, 7)
+
+local markReturnBtn = Instance.new("TextButton")
+markReturnBtn.Size = UDim2.new(0.5, -10, 0, 26)
+markReturnBtn.Position = UDim2.fromOffset(8, 136)
+markReturnBtn.BackgroundColor3 = Color3.fromRGB(66, 38, 102)
+markReturnBtn.Text = "มาร์คจุดกลับ"
+markReturnBtn.TextColor3 = Color3.fromRGB(238, 224, 255)
+markReturnBtn.Font = Enum.Font.GothamBold
+markReturnBtn.TextSize = 11
+markReturnBtn.Parent = spotCard
+Instance.new("UICorner", markReturnBtn).CornerRadius = UDim.new(0, 7)
+
+local goMarkBtn = Instance.new("TextButton")
+goMarkBtn.Size = UDim2.new(0.5, -10, 0, 26)
+goMarkBtn.Position = UDim2.new(0.5, 2, 0, 136)
+goMarkBtn.BackgroundColor3 = Color3.fromRGB(44, 32, 74)
+goMarkBtn.Text = "กลับจุดมาร์ค"
+goMarkBtn.TextColor3 = Color3.fromRGB(224, 214, 250)
+goMarkBtn.Font = Enum.Font.GothamBold
+goMarkBtn.TextSize = 11
+goMarkBtn.Parent = spotCard
+Instance.new("UICorner", goMarkBtn).CornerRadius = UDim.new(0, 7)
+
+local bellBtn = Instance.new("TextButton")
+bellBtn.Size = UDim2.new(0.5, -10, 0, 26)
+bellBtn.Position = UDim2.fromOffset(8, 168)
+bellBtn.BackgroundColor3 = Color3.fromRGB(72, 54, 20)
+bellBtn.Text = "กระดิ่งวาร์ป"
+bellBtn.TextColor3 = Color3.fromRGB(255, 232, 160)
+bellBtn.Font = Enum.Font.GothamBold
+bellBtn.TextSize = 11
+bellBtn.Parent = spotCard
+Instance.new("UICorner", bellBtn).CornerRadius = UDim.new(0, 7)
+
+local healCharmBtn = Instance.new("TextButton")
+healCharmBtn.Size = UDim2.new(0.5, -10, 0, 26)
+healCharmBtn.Position = UDim2.new(0.5, 2, 0, 168)
+healCharmBtn.BackgroundColor3 = Color3.fromRGB(24, 62, 52)
+healCharmBtn.Text = "น้ำมนต์ฮีล"
+healCharmBtn.TextColor3 = Color3.fromRGB(185, 255, 225)
+healCharmBtn.Font = Enum.Font.GothamBold
+healCharmBtn.TextSize = 11
+healCharmBtn.Parent = spotCard
+Instance.new("UICorner", healCharmBtn).CornerRadius = UDim.new(0, 7)
+
+local buyBellBtn = Instance.new("TextButton")
+buyBellBtn.Size = UDim2.new(0.5, -10, 0, 26)
+buyBellBtn.Position = UDim2.fromOffset(8, 200)
+buyBellBtn.BackgroundColor3 = Color3.fromRGB(88, 64, 22)
+buyBellBtn.Text = "ซื้อกระดิ่ง"
+buyBellBtn.TextColor3 = Color3.fromRGB(255, 238, 175)
+buyBellBtn.Font = Enum.Font.GothamBold
+buyBellBtn.TextSize = 11
+buyBellBtn.Parent = spotCard
+Instance.new("UICorner", buyBellBtn).CornerRadius = UDim.new(0, 7)
+
+local buyDollBtn = Instance.new("TextButton")
+buyDollBtn.Size = UDim2.new(0.5, -10, 0, 26)
+buyDollBtn.Position = UDim2.new(0.5, 2, 0, 200)
+buyDollBtn.BackgroundColor3 = Color3.fromRGB(76, 38, 92)
+buyDollBtn.Text = "ซื้อหุ่นพยนต์"
+buyDollBtn.TextColor3 = Color3.fromRGB(246, 224, 255)
+buyDollBtn.Font = Enum.Font.GothamBold
+buyDollBtn.TextSize = 11
+buyDollBtn.Parent = spotCard
+Instance.new("UICorner", buyDollBtn).CornerRadius = UDim.new(0, 7)
+
+-- การ์ด 4: ฝึกวิชา & ฆ่าสมิงออโต้ (สแกนกว้างทั้งแมพ)
+local trainBossCard = createCard(4, 176)
+createSectionTitle(trainBossCard, "ฝึกวิชา & ฆ่าสมิงออโต้ (สแกนกว้างทั้งแมพ)")
+
+local trainMeditationBtn = makeSmallBtn(trainBossCard, 26, 25, "บินไปวงสมาธิกลางดง (x4)", Color3.fromRGB(58, 38, 86), Color3.fromRGB(238, 214, 255))
+local trainHerbPotBtn = makeSmallBtn(trainBossCard, 54, 25, "บินไปหม้อว่านหมอผี (x4)", Color3.fromRGB(74, 34, 72), Color3.fromRGB(255, 210, 250))
+local trainMantraAltBtn = makeSmallBtn(trainBossCard, 82, 25, "บินไปแท่นคาถาหมอผี (x4)", Color3.fromRGB(36, 56, 92), Color3.fromRGB(205, 228, 255))
+local stopTrainBtn = makeSmallBtn(trainBossCard, 110, 22, "หยุดโหมดฝึกวิชา", Color3.fromRGB(34, 38, 48), Color3.fromRGB(190, 198, 218))
+local killSamingBtn = makeSmallBtn(trainBossCard, 136, 30, "ฆ่าสมิงออโต้ (ซื้อ10 + ใช้10 เว้น2วิ) : ปิด", Color3.fromRGB(118, 34, 34), Color3.fromRGB(255, 225, 225))
+
+-- การ์ด 5: ตั้งค่าตัวเลข & จังหวะขุดต่อ
+local configCard = createCard(5, 178)
+createSectionTitle(configCard, "ตั้งค่าตัวเลข & จังหวะขุดต่อ")
+
+local function addConfigRow(y, labelText, defaultVal, color3, onApply)
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(0.66, 0, 0, 24)
+	lbl.Position = UDim2.fromOffset(8, y)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = labelText
+	lbl.TextColor3 = Color3.fromRGB(198, 205, 224)
+	lbl.Font = Enum.Font.Gotham
+	lbl.TextSize = 11
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = configCard
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(0.28, -4, 0, 24)
+	box.Position = UDim2.new(0.72, -4, 0, y)
+	box.BackgroundColor3 = Color3.fromRGB(11, 13, 19)
+	box.Text = tostring(defaultVal)
+	box.TextColor3 = color3
+	box.Font = Enum.Font.GothamBold
+	box.TextSize = 11
+	box.ClearTextOnFocus = false
+	box.Parent = configCard
+	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
+	local bs = Instance.new("UIStroke", box)
+	bs.Color = Color3.fromRGB(54, 62, 82)
+	bs.Thickness = 1
+
+	box.FocusLost:Connect(function()
+		onApply(box)
+	end)
+	return box
+end
+
+addConfigRow(28, "หน่วงขุดแต่ละช่อง (วิ)", Config.DigClickDelay, Color3.fromRGB(165, 245, 195), function(box)
+	local num = tonumber(box.Text)
+	if num and num >= 0.08 and num <= 3 then
+		Config.DigClickDelay = num
+		box.Text = tostring(num)
+	else
+		box.Text = tostring(Config.DigClickDelay)
+	end
+end)
+
+addConfigRow(57, "หน่วงหลังกดขุดต่อ (วิ)", Config.DigBonusWaitAfterClick, Color3.fromRGB(170, 220, 255), function(box)
+	local num = tonumber(box.Text)
+	if num and num >= 0.15 and num <= 5 then
+		Config.DigBonusWaitAfterClick = num
+		box.Text = tostring(num)
+	else
+		box.Text = tostring(Config.DigBonusWaitAfterClick)
+	end
+end)
+
+addConfigRow(86, "ฟาร์มครบกี่ครั้งกลับจุดมาร์ค", Config.FarmTargetCount, Color3.fromRGB(255, 198, 105), function(box)
+	local num = tonumber(box.Text)
+	if num and num >= 1 and num <= 999 then
+		Config.FarmTargetCount = math.floor(num)
+		box.Text = tostring(Config.FarmTargetCount)
+	else
+		box.Text = tostring(Config.FarmTargetCount)
+	end
+end)
+
+addConfigRow(115, "ความลึกดำดิน (studs)", Config.BurrowDepth, Color3.fromRGB(235, 178, 125), function(box)
+	local num = tonumber(box.Text)
+	if num and num >= 1 and num <= 20 then
+		Config.BurrowDepth = num
+		box.Text = tostring(num)
+	else
+		box.Text = tostring(Config.BurrowDepth)
+	end
+end)
+
+addConfigRow(144, "เวลาค้างปุ่ม E / ความเร็วบิน", string.format("%.1f / %d", Config.HoldEDuration, Config.FlySpeed), Color3.fromRGB(255, 222, 120), function(box)
+	local eStr, sStr = string.match(box.Text, "^%s*([%d%.]+)%s*/%s*([%d%.]+)%s*$")
+	local eNum, sNum = tonumber(eStr), tonumber(sStr)
+	if eNum and eNum > 0 and eNum <= 15 and sNum and sNum >= 10 and sNum <= 350 then
+		Config.HoldEDuration = eNum
+		Config.FlySpeed = sNum
+	end
+	box.Text = string.format("%.1f / %d", Config.HoldEDuration, Config.FlySpeed)
+end)
+
+-- การ์ด 6: สถานะ & รีเซ็ต
+local statusCard = createCard(6, 92)
+createSectionTitle(statusCard, "สถานะการทำงาน")
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -16, 0, 18)
+statusLabel.Position = UDim2.fromOffset(8, 25)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "สถานะ: พร้อมทำงาน"
+statusLabel.TextColor3 = Color3.fromRGB(235, 240, 252)
+statusLabel.Font = Enum.Font.GothamBold
+statusLabel.TextSize = 11
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+statusLabel.Parent = statusCard
+
+local spotInfoLabel = Instance.new("TextLabel")
+spotInfoLabel.Size = UDim2.new(1, -16, 0, 16)
+spotInfoLabel.Position = UDim2.fromOffset(8, 44)
+spotInfoLabel.BackgroundTransparency = 1
+spotInfoLabel.Text = "มาร์ค: ยังไม่มาร์ค  |  ครบ: 0/" .. tostring(Config.FarmTargetCount)
+spotInfoLabel.TextColor3 = Color3.fromRGB(255, 208, 112)
+spotInfoLabel.Font = Enum.Font.Code
+spotInfoLabel.TextSize = 10
+spotInfoLabel.TextXAlignment = Enum.TextXAlignment.Left
+spotInfoLabel.TextTruncate = Enum.TextTruncate.AtEnd
+spotInfoLabel.Parent = statusCard
+
+local debugLabel = Instance.new("TextLabel")
+debugLabel.Size = UDim2.new(0.62, -8, 0, 22)
+debugLabel.Position = UDim2.fromOffset(8, 63)
+debugLabel.BackgroundTransparency = 1
+debugLabel.Text = "Debug: พร้อมทำงาน"
+debugLabel.TextColor3 = Color3.fromRGB(130, 198, 255)
+debugLabel.Font = Enum.Font.Code
+debugLabel.TextSize = 10
+debugLabel.TextXAlignment = Enum.TextXAlignment.Left
+debugLabel.TextTruncate = Enum.TextTruncate.AtEnd
+debugLabel.Parent = statusCard
+
+local resetBtn = Instance.new("TextButton")
+resetBtn.Size = UDim2.new(0.36, 0, 0, 22)
+resetBtn.Position = UDim2.new(0.64, -4, 0, 63)
+resetBtn.BackgroundColor3 = Color3.fromRGB(32, 37, 50)
+resetBtn.Text = "รีเซ็ต"
+resetBtn.TextColor3 = Color3.fromRGB(225, 232, 248)
+resetBtn.Font = Enum.Font.GothamBold
+resetBtn.TextSize = 11
+resetBtn.Parent = statusCard
+Instance.new("UICorner", resetBtn).CornerRadius = UDim.new(0, 6)
+
+local function setStatus(text)
+	AutoState.Status = text
+	statusLabel.Text = "สถานะ: " .. text
+end
+
+local function setDebug(text)
+	debugLabel.Text = "Debug: " .. text
+end
+
+local function refreshKillSamingUI()
+	if AutoState.AutoKillSaming then
+		killSamingBtn.Text = "ฆ่าสมิงออโต้ (ซื้อ10 + ใช้10 เว้น2วิ) : เปิดอยู่"
+		killSamingBtn.BackgroundColor3 = Color3.fromRGB(32, 132, 76)
+		killSamingBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	else
+		killSamingBtn.Text = "ฆ่าสมิงออโต้ (ซื้อ10 + ใช้10 เว้น2วิ) : ปิด"
+		killSamingBtn.BackgroundColor3 = Color3.fromRGB(118, 34, 34)
+		killSamingBtn.TextColor3 = Color3.fromRGB(255, 225, 225)
+	end
+end
+
+local function refreshSafeUI()
+	if Config.SafeEnabled then
+		safeToggleBtn.BackgroundColor3 = Color3.fromRGB(68, 28, 34)
+		safeToggleBtn.TextColor3 = Color3.fromRGB(255, 195, 200)
+		safeToggleBtn.Text = string.format("Safe เลือดต่ำ : เปิด (<= %.0f%% บินขึ้นฟ้า)", Config.SafeHealthThreshold * 100)
+	else
+		safeToggleBtn.BackgroundColor3 = Color3.fromRGB(26, 30, 40)
+		safeToggleBtn.TextColor3 = Color3.fromRGB(165, 174, 196)
+		safeToggleBtn.Text = "Safe เลือดต่ำ : ปิด"
+	end
+end
+
+local function refreshBurrowUI()
+	Config.BurrowMode = AutoState.BurrowMode
+	if AutoState.BurrowMode then
+		burrowBtn.BackgroundColor3 = Color3.fromRGB(48, 36, 22)
+		burrowBtn.TextColor3 = Color3.fromRGB(255, 214, 148)
+		burrowBtn.Text = string.format("ดำดินฟาร์ม : เปิดอยู่ (ลึก %.1f)", Config.BurrowDepth)
+	else
+		burrowBtn.BackgroundColor3 = Color3.fromRGB(26, 30, 40)
+		burrowBtn.TextColor3 = Color3.fromRGB(165, 174, 196)
+		burrowBtn.Text = "ดำดินฟาร์ม : ปิด (บินระดับปกติ)"
+	end
+end
+
+local function refreshDigBonusUI()
+	Config.AutoDigBonus = AutoState.AutoDigBonus
+	if AutoState.AutoDigBonus then
+		digBonusBtn.BackgroundColor3 = Color3.fromRGB(22, 56, 44)
+		digBonusBtn.TextColor3 = Color3.fromRGB(172, 250, 214)
+		digBonusBtn.Text = "ขุดต่อช้าๆ (ห้ามกด X) : เปิดอยู่"
+	else
+		digBonusBtn.BackgroundColor3 = Color3.fromRGB(64, 42, 20)
+		digBonusBtn.TextColor3 = Color3.fromRGB(255, 225, 165)
+		digBonusBtn.Text = "โหมดจบไว : เก็บของ กลับบ้าน"
+	end
+end
+
+local function refreshScanModeUI()
+	if AutoState.AutoScanSpawn then
+		scanModeBtn.BackgroundColor3 = Color3.fromRGB(24, 44, 72)
+		scanModeBtn.TextColor3 = Color3.fromRGB(185, 220, 255)
+		scanModeBtn.Text = "โหมดเส้นทาง : สแกนกรุพระลึกลับ"
+	else
+		scanModeBtn.BackgroundColor3 = Color3.fromRGB(58, 42, 22)
+		scanModeBtn.TextColor3 = Color3.fromRGB(255, 224, 158)
+		scanModeBtn.Text = "โหมดเส้นทาง : วิ่งจุดเซฟ 1 -> 9 -> 1"
+	end
+end
+
+local function paintBoolBtn(btn, isOn, onLabel, offLabel)
+	btn.Text = isOn and onLabel or offLabel
+	btn.BackgroundColor3 = isOn and Color3.fromRGB(26, 68, 48) or Color3.fromRGB(26, 30, 40)
+	btn.TextColor3 = isOn and Color3.fromRGB(185, 255, 218) or Color3.fromRGB(165, 174, 196)
+end
+
+local function refreshExtraTogglesUI()
+	paintBoolBtn(pushPinToggleBtn, AutoState.AutoPushPin, "สแกน \"ดันสลัก\" ช่วยกด : เปิดอยู่", "สแกน \"ดันสลัก\" ช่วยกด : ปิด")
+	paintBoolBtn(smartPinAlignBtn, AutoState.SmartPinAlign, "ช่วยกะจังหวะเข็มตรงโซนทอง : เปิดอยู่", "ช่วยกะจังหวะเข็มตรงโซนทอง : ปิด (กดสแกนอย่างเดียว)")
+	paintBoolBtn(chantToggleBtn, AutoState.AutoChant, "ออโต้ท่องคาถา (Mantra) : เปิดอยู่", "ออโต้ท่องคาถา (Mantra) : ปิด")
+	paintBoolBtn(shooToggleBtn, AutoState.AutoShoo, "ออโต้ไล่ผีตอนฝึก (Shoo) : เปิดอยู่", "ออโต้ไล่ผีตอนฝึก (Shoo) : ปิด")
+	paintBoolBtn(castToggleBtn, AutoState.AutoCast, "ออโต้ร่ายสกิลช่องที่เลือก : เปิดอยู่", "ออโต้ร่ายสกิลช่องที่เลือก : ปิด")
+	paintBoolBtn(sprintToggleBtn, AutoState.AutoSprint, "ออโต้วิ่งเร็ว (Sprint) : เปิดอยู่", "ออโต้วิ่งเร็ว (Sprint) : ปิด")
+	paintBoolBtn(restartGuardBtn, AutoState.SafeRestartGuard, "กันหลุด Soft Restart : เปิดอยู่", "กันหลุด Soft Restart : ปิด")
+	paintBoolBtn(tradeAlertBtn, AutoState.TradeAlert, "แจ้งเตือนเปลี่ยนของเทรด : เปิดอยู่", "แจ้งเตือนเปลี่ยนของเทรด : ปิด")
+	paintBoolBtn(autoInspectBtn, AutoState.AutoInspectReal, "ออโต้ส่อง & กด ตัดสิน: แท้ : เปิดอยู่", "ออโต้ส่อง & กด ตัดสิน: แท้ : ปิด")
+	paintBoolBtn(autoLensBtn, AutoState.AutoClickLens, "จิ้มจุดแว่นขยายบนองค์พระ : เปิดอยู่", "จิ้มจุดแว่นขยายบนองค์พระ : ปิด")
+end
+
+refreshSafeUI()
+refreshBurrowUI()
+refreshDigBonusUI()
+refreshScanModeUI()
+refreshExtraTogglesUI()
+refreshKillSamingUI()
+updateCanvasFloor()
+
+local function refreshCounterInfo()
+	local markText = AutoState.MarkedReturnCFrame
+		and string.format("%.0f,%.0f,%.0f", AutoState.MarkedReturnCFrame.Position.X, AutoState.MarkedReturnCFrame.Position.Y, AutoState.MarkedReturnCFrame.Position.Z)
+		or "ยังไม่มาร์ค"
+	spotInfoLabel.Text = string.format("มาร์ค: %s  |  ครบ: %d/%d", markText, AutoState.FarmedCount, Config.FarmTargetCount)
+end
+
+local function isRestartingGuard()
+	return AutoState.SafeRestartGuard and (player:GetAttribute("SoftRestartHold") ~= nil)
+end
+
+local function refreshToggleUI()
+	if AutoState.Enabled then
+		badgeDot.BackgroundColor3 = Color3.fromRGB(72, 224, 128)
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(168, 46, 42)
+		toggleBtn.Text = "หยุดฟาร์มอัตโนมัติ"
+		quickToggleBtn.BackgroundColor3 = Color3.fromRGB(32, 132, 76)
+		quickToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		quickToggleBtn.Text = "ออโต้ : เปิดอยู่"
+	else
+		badgeDot.BackgroundColor3 = Color3.fromRGB(110, 118, 136)
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(32, 132, 76)
+		toggleBtn.Text = "เริ่มฟาร์มอัตโนมัติ"
+		quickToggleBtn.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
+		quickToggleBtn.TextColor3 = Color3.fromRGB(255, 224, 130)
+		quickToggleBtn.Text = "ออโต้ : ปิด"
+		if not AutoState.AutoKillSaming and not AutoState.TrainModeActive then
+			setStatus("หยุดการทำงาน")
+		end
+	end
+end
+
+local function setMenuVisibility(visible)
+	AutoState.MenuVisible = visible
+	mainFrame.Visible = visible
+	setStatus(visible and "แสดงเมนูแล้ว (กด RCtrl เพื่อซ่อน)" or "ซ่อนเมนูแล้ว (กด RCtrl เพื่อเปิด)")
+end
+
+UserInputService.InputBegan:Connect(function(input)
+	if input.KeyCode == Enum.KeyCode.RightControl then
+		setMenuVisibility(not AutoState.MenuVisible)
+	end
+end)
+
+minBtn.MouseButton1Click:Connect(function()
+	AutoState.Minimized = not AutoState.Minimized
+	if AutoState.Minimized then
+		contentHolder.Visible = false
+		mainFrame.Size = UDim2.fromOffset(FULL_WIDTH, HEADER_HEIGHT)
+		minBtn.Text = "+"
+	else
+		mainFrame.Size = UDim2.fromOffset(FULL_WIDTH, FULL_HEIGHT)
+		contentHolder.Visible = true
+		minBtn.Text = "-"
+		updateCanvasFloor()
+	end
+end)
+
+-- ======================
+-- 2. ฟังก์ชันช่วยกดปุ่ม & กันปุ่ม X
+-- ======================
+local function sendKey(keyCode, isDown)
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(isDown, keyCode, false, game)
+	end)
+end
+
+local function clickAtScreenPos(x, y)
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+	end)
+	task.wait(0.015)
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+	end)
+end
+
+local function releaseHeldKeys()
+	sendKey(Enum.KeyCode.E, false)
+	sendKey(Enum.KeyCode.Space, false)
+end
+
+local function isCloseButtonObject(obj)
+	if not obj then return false end
+	local checkObj = obj:IsA("GuiObject") and obj or obj:FindFirstAncestorWhichIsA("GuiObject")
+	if not checkObj then return false end
+
+	local txt = ""
+	if checkObj:IsA("TextLabel") or checkObj:IsA("TextButton") then
+		txt = string.upper(string.gsub(checkObj.Text or "", "%s+", ""))
+	end
+	local innerLbl = checkObj:FindFirstChildWhichIsA("TextLabel", true)
+	local innerTxt = innerLbl and string.upper(string.gsub(innerLbl.Text or "", "%s+", "")) or ""
+
+	if txt == "X" or txt == "x" or innerTxt == "X" or innerTxt == "x" then
+		return true
+	end
+
+	local nameLower = string.lower(checkObj.Name .. " " .. (checkObj.Parent and checkObj.Parent.Name or ""))
+	if string.find(nameLower, "close", 1, true) or string.find(nameLower, "exit", 1, true) then
+		return true
+	end
+
+	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+	local pos, sz = checkObj.AbsolutePosition, checkObj.AbsoluteSize
+	if sz.X <= 64 and sz.Y <= 64 and pos.X >= (vp.X * 0.78) and pos.Y <= (vp.Y * 0.22) then
+		return true
+	end
+
+	return false
+end
+
+local function findTextObjectContaining(keyword)
+	for _, gui in ipairs(playerGui:GetChildren()) do
+		if gui ~= screenGui and gui:IsA("ScreenGui") and gui.Enabled then
+			for _, desc in ipairs(gui:GetDescendants()) do
+				if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Visible then
+					if not isCloseButtonObject(desc) and string.find(desc.Text or "", keyword, 1, true) then
+						return desc
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function scanPushPinButton()
+	return findTextObjectContaining("ดันสลัก") or findTextObjectContaining("ดันสลัก!")
+end
+
+local function fireButtonClick(btn)
+	if not btn or isCloseButtonObject(btn) then return false end
+	local targetBtn = btn:IsA("GuiButton") and btn or btn:FindFirstAncestorWhichIsA("GuiButton")
+	if isCloseButtonObject(targetBtn) then return false end
+
+	local fired = false
+	if targetBtn and type(getconnections) == "function" then
+		for _, conn in ipairs(getconnections(targetBtn.MouseButton1Click) or {}) do
+			pcall(conn.Fire, conn)
+			fired = true
+		end
+		for _, conn in ipairs(getconnections(targetBtn.Activated) or {}) do
+			pcall(conn.Fire, conn)
+			fired = true
+		end
+	end
+	local clickObj = targetBtn or btn
+	if clickObj and not isCloseButtonObject(clickObj) and clickObj:IsA("GuiObject") and clickObj.AbsoluteSize.X > 4 and clickObj.AbsoluteSize.Y > 4 then
+		local cx = clickObj.AbsolutePosition.X + (clickObj.AbsoluteSize.X * 0.5)
+		local cy = clickObj.AbsolutePosition.Y + (clickObj.AbsoluteSize.Y * 0.5)
+		clickAtScreenPos(cx, cy)
+		fired = true
+	end
+	return fired
+end
+
+local function clickKeywordButton(keyword)
+	local label = findTextObjectContaining(keyword)
+	if not label or isCloseButtonObject(label) then return false end
+	return fireButtonClick(label)
+end
+
+function isLockpickScreenOpen()
+	return findTextObjectContaining("ไขกุญแจกรุ") ~= nil or scanPushPinButton() ~= nil
+end
+
+local function getNeedleAndYellowZone()
+	local lockTitle = findTextObjectContaining("ไขกุญแจกรุ") or scanPushPinButton()
+	if not lockTitle then return nil, nil, "ไม่เจอหัวข้อ" end
+	local panel = lockTitle
+	for _ = 1, 6 do
+		if panel.Parent and panel.Parent:IsA("GuiObject") then panel = panel.Parent else break end
+	end
+	local whiteBars, yellowZones = {}, {}
+	for _, obj in ipairs(panel:GetDescendants()) do
+		if obj:IsA("GuiObject") and obj.Visible and not isCloseButtonObject(obj) then
+			local size, grad = obj.AbsoluteSize, obj:FindFirstChildOfClass("UIGradient")
+			local color = nil
+			if obj:IsA("Frame") or obj:IsA("TextLabel") or obj:IsA("TextButton") then color = obj.BackgroundColor3
+			elseif obj:IsA("ImageLabel") or obj:IsA("ImageButton") then color = obj.ImageColor3 end
+
+			if size.X >= 35 and size.Y > 0 and size.Y <= 12 and color and color.R > 0.85 and color.G > 0.85 and color.B > 0.85 and not grad then
+				table.insert(whiteBars, obj)
+			end
+			if size.X >= 35 and size.Y >= 14 then
+				local isYellow = false
+				if color and color.R > 0.72 and color.G > 0.40 and color.B < 0.35 then isYellow = true
+				elseif grad then
+					for _, kp in ipairs(grad.Color.Keypoints) do
+						local c = kp.Value
+						if c.R > 0.75 and c.G > 0.45 and c.B < 0.35 then isYellow = true; break end
+					end
+				end
+				if isYellow then table.insert(yellowZones, obj) end
+			end
+		end
+	end
+	for _, zone in ipairs(yellowZones) do
+		local zcx = zone.AbsolutePosition.X + (zone.AbsoluteSize.X * 0.5)
+		for _, bar in ipairs(whiteBars) do
+			if math.abs(zcx - (bar.AbsolutePosition.X + (bar.AbsoluteSize.X * 0.5))) <= 30 then
+				return bar, zone, "เจอเข็ม+โซน"
+			end
+		end
+	end
+	return whiteBars[1], yellowZones[1], string.format("เข็ม:%d โซน:%d", #whiteBars, #yellowZones)
+end
+
+local function triggerPushPinScan(forceDirect)
+	local now = os.clock()
+	if now - AutoState.LastPushPinScanTime < Config.PushPinScanDelay then
+		return false
+	end
+
+	local pinBtn = scanPushPinButton()
+	if not pinBtn or isCloseButtonObject(pinBtn) then
+		return false
+	end
+
+	if not forceDirect and AutoState.SmartPinAlign then
+		local needle, zone = getNeedleAndYellowZone()
+		if needle and zone then
+			local needleY = needle.AbsolutePosition.Y + (needle.AbsoluteSize.Y * 0.5)
+			local zoneTop = zone.AbsolutePosition.Y - Config.ZonePadding
+			local zoneBottom = zone.AbsolutePosition.Y + zone.AbsoluteSize.Y + Config.ZonePadding
+			if needleY < zoneTop or needleY > zoneBottom then
+				return false
+			end
+		end
+	end
+
+	AutoState.LastPushPinScanTime = now
+	AutoState.LastSpaceTime = now
+	fireButtonClick(pinBtn)
+	sendKey(Enum.KeyCode.Space, true)
+	task.wait(0.015)
+	sendKey(Enum.KeyCode.Space, false)
+	setDebug("สแกนเจอ \"ดันสลัก\" -> กดแล้ว")
+	return true
+end
+
+local function stepAutoPushPinAssist()
+	if not AutoState.AutoPushPin or isRestartingGuard() then return end
+	if triggerPushPinScan(false) then
+		setStatus("ช่วยกด \"ดันสลัก\" แล้ว")
+	end
+end
+
+-- ======================
+-- 3. ตรวจหน้าต่าง & ขุดต่อแบบช้าๆ
+-- ======================
+local function clickNextLensIfEnabled()
+	if not AutoState.AutoClickLens then return false end
+	for _, gui in ipairs(playerGui:GetChildren()) do
+		if gui ~= screenGui and gui:IsA("ScreenGui") and gui.Enabled then
+			for _, desc in ipairs(gui:GetDescendants()) do
+				if desc:IsA("GuiButton") and desc.Visible and not isCloseButtonObject(desc) then
+					local sz, pos = desc.AbsoluteSize, desc.AbsolutePosition
+					if sz.X >= 20 and sz.X <= 70 and sz.Y >= 20 and sz.Y <= 70 then
+						local key = string.format("%.0f_%.0f", pos.X, pos.Y)
+						if not AutoState.ClickedLensKeys[key] then
+							AutoState.ClickedLensKeys[key] = true
+							setStatus("จิ้มจุดส่องบนองค์พระ")
+							return fireButtonClick(desc)
+						end
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function stepAutoInspectReal()
+	if not AutoState.AutoInspectReal then return end
+	local now = os.clock()
+	if now - AutoState.LastInspectClickTime < 0.28 then return end
+
+	local startBtn = findTextObjectContaining("เข้าใจแล้ว เริ่มส่อง")
+	local inspectBtn = findTextObjectContaining("ส่องพระ")
+	local decideRealBtn = findTextObjectContaining("ตัดสิน: แท้")
+
+	if startBtn then
+		AutoState.LastInspectClickTime = now
+		AutoState.ClickedLensKeys = {}
+		setStatus("กด: เข้าใจแล้ว เริ่มส่อง")
+		fireButtonClick(startBtn)
+	elseif decideRealBtn and not clickNextLensIfEnabled() then
+		AutoState.LastInspectClickTime = now
+		setStatus("กด: ตัดสิน: แท้")
+		fireButtonClick(decideRealBtn)
+		AutoState.ClickedLensKeys = {}
+	elseif inspectBtn and not findTextObjectContaining("ส่องพระ:") then
+		AutoState.LastInspectClickTime = now
+		setStatus("กด: ส่องพระ")
+		fireButtonClick(inspectBtn)
+	end
+end
+
+local function clickGreenConfirmButton()
+	local confirmObj = findTextObjectContaining("ตกลง")
+	if confirmObj and not isCloseButtonObject(confirmObj) then
+		fireButtonClick(confirmObj)
+		return true
+	end
+	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+	clickAtScreenPos(vp.X * 0.50, vp.Y * 0.74)
+	return true
+end
+
+local function clickCollectHomeInstant()
+	local now = os.clock()
+	if now - AutoState.LastCollectTime < 0.14 then return true end
+	AutoState.LastCollectTime = now
+	if clickKeywordButton("เก็บของ กลับบ้าน") or clickKeywordButton("เก็บของ") or clickKeywordButton("กลับบ้าน") then
+		return true
+	end
+	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+	clickAtScreenPos(vp.X * 0.27, vp.Y * 0.92)
+	return true
+end
+
+local function clickDigBonusAndWaitBoard()
+	local now = os.clock()
+	if now - AutoState.LastDigBonusClickTime < 0.35 then
+		return true
+	end
+	AutoState.LastDigBonusClickTime = now
+
+	local matchedObj = findTextObjectContaining("ขุดต่อ!") or findTextObjectContaining("ลุ้นพระดี") or findTextObjectContaining("ขุดต่อ")
+	if matchedObj and not isCloseButtonObject(matchedObj) then
+		fireButtonClick(matchedObj)
+	else
+		local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+		clickAtScreenPos(vp.X * 0.69, vp.Y * 0.91)
+	end
+
+	task.wait(Config.DigBonusWaitAfterClick)
+	AutoState.DigBonusTransitionUntil = os.clock() + 1.4
+	local deadline = os.clock() + 1.4
+	while os.clock() < deadline and AutoState.Enabled do
+		if findTextObjectContaining("วิธีเล่น:") ~= nil or findTextObjectContaining("เริ่มขุด") ~= nil or findTextObjectContaining("ขุดหาพระ:") ~= nil or findTextObjectContaining("คำใบ้ความร้อน") ~= nil then
+			AutoState.DigBonusTransitionUntil = 0
+			break
+		end
+		task.wait(0.08)
+	end
+	return true
+end
+
+local function isFoundAmuletPopupOpen() return findTextObjectContaining("ขุดเจอพระ!") ~= nil end
+local function isFailPopupOpen() return findTextObjectContaining("หาพระไม่เจอ") ~= nil end
+local function isGuideScreenOpen() return findTextObjectContaining("วิธีเล่น:") ~= nil or findTextObjectContaining("เริ่มขุด") ~= nil end
+local function isDigBoardOpen() return findTextObjectContaining("ขุดหาพระ:") ~= nil or findTextObjectContaining("คำใบ้ความร้อน") ~= nil end
+local function isSuccessScreenOpen()
+	if isGuideScreenOpen() or isDigBoardOpen() or isFailPopupOpen() or isFoundAmuletPopupOpen() then return false end
+	return findTextObjectContaining("เปิดกรุชั้นแรกสำเร็จ") ~= nil or findTextObjectContaining("ขุดต่อสำเร็จ") ~= nil
+end
+
+-- ======================
+-- 4. ระบบ Safe เลือดต่ำ (~10%) บินขึ้นฟ้าเพิ่มเลือดจนเต็ม
+-- ======================
+local function getAliveCharacterAndHRP()
+	local char = player.Character
+	if not char then return nil, nil, nil end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if hum and hum.Health > 0 and hum.MaxHealth > 0 and hrp then
+		return char, hrp, hum
+	end
+	return nil, nil, nil
+end
+
+local function getTopRightGreenBarRatio()
+	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+	local bestRatio = nil
+	for _, gui in ipairs(playerGui:GetChildren()) do
+		if gui ~= screenGui and gui:IsA("ScreenGui") and gui.Enabled then
+			for _, obj in ipairs(gui:GetDescendants()) do
+				if obj:IsA("GuiObject") and obj.Visible then
+					local pos, sz = obj.AbsolutePosition, obj.AbsoluteSize
+					local inTopRight = (pos.X + sz.X) >= (vp.X * 0.65) and pos.Y <= (vp.Y * 0.25)
+					if inTopRight and sz.X >= 40 and sz.Y >= 6 and sz.Y <= 45 then
+						local c = nil
+						if obj:IsA("Frame") or obj:IsA("TextLabel") or obj:IsA("TextButton") then c = obj.BackgroundColor3
+						elseif obj:IsA("ImageLabel") or obj:IsA("ImageButton") then c = obj.ImageColor3 end
+						if c and c.G > 0.65 and c.G > (c.R + 0.25) and c.B < 0.45 then
+							if obj.Parent and obj.Parent:IsA("GuiObject") and obj.Parent.AbsoluteSize.X > sz.X then
+								local ratio = math.clamp(sz.X / obj.Parent.AbsoluteSize.X, 0, 1)
+								if not bestRatio or ratio < bestRatio then bestRatio = ratio end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return bestRatio
+end
+
+local function getHealthRatio()
+	local _, _, hum = getAliveCharacterAndHRP()
+	if not hum then return 1 end
+	local humRatio = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
+	local uiRatio = getTopRightGreenBarRatio()
+	if uiRatio then return math.min(humRatio, uiRatio) end
+	return humRatio
+end
+
+local function isLowHealth()
+	if not Config.SafeEnabled then return false end
+	return getHealthRatio() <= Config.SafeHealthThreshold
+end
+
+local function isHealthFull()
+	return getHealthRatio() >= Config.SafeFullThreshold
+end
+
+local function flyToSkyCoordinate(skyCF, labelText)
+	local char, hrp = getAliveCharacterAndHRP()
+	if not char or not hrp or not skyCF then return false end
+	local goalPos = skyCF.Position
+	if (goalPos - hrp.Position).Magnitude <= 3.0 then return true end
+
+	AutoState.IsFlying = true
+	releaseHeldKeys()
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local origPlatformStand = hum and hum.PlatformStand or false
+	local origNoclip = {}
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			origNoclip[part] = part.CanCollide
+			part.CanCollide = false
+		end
+	end
+	if hum then hum.PlatformStand = true end
+
+	while AutoState.Enabled or AutoState.AutoKillSaming or AutoState.TrainModeActive or AutoState.IsFlying do
+		char, hrp = getAliveCharacterAndHRP()
+		if not char or not hrp then break end
+		local currentPos = hrp.Position
+		local toTarget = goalPos - currentPos
+		local remaining = toTarget.Magnitude
+		if remaining <= 2.5 then
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+			hrp.CFrame = CFrame.new(goalPos, goalPos + skyCF.LookVector)
+			break
+		end
+		local dt = RunService.Heartbeat:Wait()
+		local step = math.min(Config.FlySpeed * math.max(dt, 0.008), Config.FlyStepDistance)
+		local nextPos = currentPos + (toTarget.Unit * math.min(remaining, step))
+		if labelText then setStatus(string.format("%s [เหลือ %.0f]", labelText, remaining)) end
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		hrp.CFrame = CFrame.new(nextPos, nextPos + toTarget.Unit)
+	end
+
+	if hum then hum.PlatformStand = origPlatformStand end
+	for part, canCollide in pairs(origNoclip) do
+		if part and part.Parent then part.CanCollide = canCollide end
+	end
+	if hrp and hrp.Parent then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+	end
+	AutoState.IsFlying = false
+	return true
+end
+
+local function runSafeHealLoop()
+	local _, hrp, hum = getAliveCharacterAndHRP()
+	if not hrp or not hum then return end
+	AutoState.IsSafeHealing = true
+	releaseHeldKeys()
+	if not AutoState.SafeReturnCFrame then AutoState.SafeReturnCFrame = hrp.CFrame end
+
+	local skyPos = hrp.Position + Vector3.new(0, Config.SafeSkyHeight, 0)
+	flyToSkyCoordinate(CFrame.new(skyPos, skyPos + hrp.CFrame.LookVector), "Safe! บินขึ้นฟ้าเพิ่มเลือด")
+
+	while AutoState.Enabled do
+		local aliveChar, aliveHRP, aliveHum = getAliveCharacterAndHRP()
+		if not aliveChar or not aliveHRP or not aliveHum then break end
+		aliveHRP.AssemblyLinearVelocity = Vector3.zero
+		aliveHRP.AssemblyAngularVelocity = Vector3.zero
+		aliveHRP.CFrame = CFrame.new(skyPos, skyPos + aliveHRP.CFrame.LookVector)
+		setStatus(string.format("Safe! รอเลือดเต็มบนฟ้า (%.0f%%)", getHealthRatio() * 100))
+		if isHealthFull() then break end
+		task.wait(0.15)
+	end
+
+	if AutoState.Enabled and AutoState.SafeReturnCFrame and select(2, getAliveCharacterAndHRP()) then
+		local returnPos = AutoState.SafeReturnCFrame.Position
+		if Config.BurrowMode then returnPos = returnPos + Vector3.new(0, -Config.BurrowDepth, 0) end
+		flyToSkyCoordinate(CFrame.new(returnPos, returnPos + AutoState.SafeReturnCFrame.LookVector), "เลือดเต็มแล้ว! บินกลับไปฟาร์มต่อ")
+	end
+
+	AutoState.SafeReturnCFrame = nil
+	AutoState.IsSafeHealing = false
+end
+
+-- ======================
+-- 5. สแกนกว้างทั่วทั้งแมพ & กรองเฉพาะจุดฝึก (x4)
+-- ======================
+local function getPartPosition(inst)
+	if not inst then return nil end
+	if inst:IsA("BasePart") then return inst.Position
+	elseif inst:IsA("Attachment") then return inst.WorldPosition
+	elseif inst:IsA("Model") then
+		if inst.PrimaryPart then return inst.PrimaryPart.Position end
+		local part = inst:FindFirstChildWhichIsA("BasePart", true)
+		return part and part.Position or nil
+	end
+	local ancModel = inst:FindFirstAncestorWhichIsA("Model")
+	if ancModel then
+		if ancModel.PrimaryPart then return ancModel.PrimaryPart.Position end
+		local p = ancModel:FindFirstChildWhichIsA("BasePart", true)
+		if p then return p.Position end
+	end
+	local anyPart = inst:FindFirstChildWhichIsA("BasePart", true)
+	return anyPart and anyPart.Position or nil
+end
+
+local function isExcludedTrainingSpot(text)
+	if not text then return false end
+	local lower = string.lower(text)
+	return string.find(text, "ศาลานั่งสมาธิ", 1, true) ~= nil
+		or string.find(text, "วัด x1", 1, true) ~= nil
+		or string.find(text, "(วัด", 1, true) ~= nil
+		or string.find(text, "สายดำ", 1, true) ~= nil
+		or string.find(text, "x2", 1, true) ~= nil
+		or string.find(text, "อาจารย์ดำ", 1, true) ~= nil
+		or string.find(lower, "x2", 1, true) ~= nil
+end
+
+local function hasMultiplierX4(text)
+	if not text then return false end
+	local lower = string.lower(text)
+	return string.find(text, "x4", 1, true) ~= nil
+		or string.find(lower, "x4", 1, true) ~= nil
+end
+
+local function scanWideAcrossRoots(keywords, requireX4AndFilterZones)
+	local _, hrp = getAliveCharacterAndHRP()
+	local rootsToScan = { workspace }
+	for _, folderName in ipairs({ "Map", "Maps", "World", "NPCs", "NPC", "Bosses", "Boss", "Spawns", "Zones", "Training", "Witch", "DarkMarket" }) do
+		local foundFolder = workspace:FindFirstChild(folderName, true)
+		if foundFolder and foundFolder ~= workspace then
+			table.insert(rootsToScan, foundFolder)
+		end
+	end
+
+	local bestPos = nil
+	local bestDist = math.huge
+	local matchedCount = 0
+
+	for _, root in ipairs(rootsToScan) do
+		for _, desc in ipairs(root:GetDescendants()) do
+			local pos = nil
+			local combinedText = ""
+
+			if desc:IsA("ProximityPrompt") then
+				local anc = desc:FindFirstAncestorWhichIsA("Model") or desc.Parent
+				combinedText = (desc.ActionText or "") .. " " .. (desc.ObjectText or "") .. " " .. (anc and anc.Name or "") .. " " .. (desc.Parent and desc.Parent.Name or "")
+				pos = getPartPosition(desc.Parent) or getPartPosition(anc)
+			elseif desc:IsA("TextLabel") or desc:IsA("TextButton") then
+				local anc = desc:FindFirstAncestorWhichIsA("Model") or desc:FindFirstAncestorWhichIsA("BasePart")
+				combinedText = (desc.Text or "") .. " " .. (desc.Name or "") .. " " .. (anc and anc.Name or "")
+				pos = getPartPosition(anc or desc.Parent)
+			elseif desc:IsA("BillboardGui") or desc:IsA("SurfaceGui") then
+				local anc = desc:FindFirstAncestorWhichIsA("Model") or desc:FindFirstAncestorWhichIsA("BasePart") or desc.Parent
+				combinedText = (desc.Name or "") .. " " .. (anc and anc.Name or "")
+				for _, sub in ipairs(desc:GetDescendants()) do
+					if sub:IsA("TextLabel") or sub:IsA("TextButton") then
+						combinedText = combinedText .. " " .. (sub.Text or "")
+					end
+				end
+				pos = getPartPosition(anc)
+			elseif desc:IsA("Model") or desc:IsA("BasePart") then
+				combinedText = desc.Name or ""
+				pos = getPartPosition(desc)
+			end
+
+			if pos and combinedText ~= "" then
+				local blocked = requireX4AndFilterZones and isExcludedTrainingSpot(combinedText) or false
+				local validMultiplier = (not requireX4AndFilterZones) or hasMultiplierX4(combinedText)
+
+				if not blocked and validMultiplier then
+					local isMatch = false
+					for _, kw in ipairs(keywords) do
+						if string.find(combinedText, kw, 1, true) then
+							isMatch = true
+							break
+						end
+					end
+					if isMatch then
+						matchedCount = matchedCount + 1
+						local d = hrp and (pos - hrp.Position).Magnitude or 0
+						if d < bestDist then
+							bestDist = d
+							bestPos = pos
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if matchedCount > 0 then
+		setDebug(string.format("สแกนกว้างเจอ %d จุด (ห่าง %.0f)", matchedCount, bestDist == math.huge and 0 or bestDist))
+	end
+
+	return bestPos
+end
+
+local function findDarkMarketNpcPosition()
+	return scanWideAcrossRoots({
+		"หมอผีเฒ่าจำปี",
+		"ตลาดมืด • วิชาหมอผี",
+		"ตลาดมืด / เรียนวิชา",
+		"ตลาดมืด",
+		"วิชาหมอผี",
+		"เฒ่าจำปี",
+	}, false)
+end
+
+local function findSamingBossPosition()
+	return scanWideAcrossRoots({
+		"สมิงจ่าฝูง",
+		"ลานสมิงจ่าฝูง",
+		"จ่าฝูงสมิง",
+		"สมิง",
+		"Saming",
+	}, false)
+end
+
+local function findTrainingSpotPosition(modeKey)
+	if modeKey == "Meditation" then
+		return scanWideAcrossRoots({ "วงสมาธิกลางดง" }, true)
+	elseif modeKey == "HerbPot" then
+		return scanWideAcrossRoots({ "หม้อว่านหมอผี" }, true)
+	elseif modeKey == "MantraAlt" then
+		return scanWideAcrossRoots({ "แท่นคาถาหมอผี" }, true)
+	end
+	return nil
+end
+
+local function triggerInteractNearby(keywords)
+	local _, hrp = getAliveCharacterAndHRP()
+	if not hrp then return false end
+
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if desc:IsA("ProximityPrompt") and desc.Enabled then
+			local pos = getPartPosition(desc.Parent)
+			local a = desc.ActionText or ""
+			local o = desc.ObjectText or ""
+			local anc = desc:FindFirstAncestorWhichIsA("Model") or desc.Parent
+			local combined = a .. " " .. o .. " " .. (anc and anc.Name or "")
+			local matched = false
+			for _, kw in ipairs(keywords or {}) do
+				if string.find(combined, kw, 1, true) then matched = true; break end
+			end
+			if matched and (not pos or (pos - hrp.Position).Magnitude <= 45) then
+				pcall(function() fireproximityprompt(desc) end)
+				sendKey(Enum.KeyCode.E, true)
+				task.wait(0.22)
+				sendKey(Enum.KeyCode.E, false)
+				return true
+			end
+		end
+	end
+
+	sendKey(Enum.KeyCode.E, true)
+	task.wait(0.22)
+	sendKey(Enum.KeyCode.E, false)
+	return false
+end
+
+local function flyToExactCFrame(targetCF, labelText)
+	local char, hrp = getAliveCharacterAndHRP()
+	if not char or not hrp or not targetCF then return false end
+	local goalPos = targetCF.Position + (Config.BurrowMode and Vector3.new(0, -Config.BurrowDepth, 0) or Vector3.new(0, 0.5, 0))
+	if (goalPos - hrp.Position).Magnitude <= 3.0 then return true end
+
+	AutoState.IsFlying = true
+	releaseHeldKeys()
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local origPlatformStand = hum and hum.PlatformStand or false
+	local origNoclip = {}
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			origNoclip[part] = part.CanCollide
+			part.CanCollide = false
+		end
+	end
+	if hum then hum.PlatformStand = true end
+
+	while AutoState.Enabled or AutoState.AutoKillSaming or AutoState.TrainModeActive or AutoState.IsFlying do
+		char, hrp = getAliveCharacterAndHRP()
+		if not char or not hrp then break end
+		if AutoState.Enabled and not AutoState.IsSafeHealing and isLowHealth() then break end
+		if AutoState.Enabled and (isLockpickScreenOpen() or isSuccessScreenOpen() or isGuideScreenOpen() or isDigBoardOpen() or isFailPopupOpen() or isFoundAmuletPopupOpen()) then break end
+
+		local currentPos = hrp.Position
+		local toTarget = goalPos - currentPos
+		local remaining = toTarget.Magnitude
+		if remaining <= 2.5 then
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+			hrp.CFrame = CFrame.new(goalPos, goalPos + targetCF.LookVector)
+			break
+		end
+		local dt = RunService.Heartbeat:Wait()
+		local step = math.min(Config.FlySpeed * math.max(dt, 0.008), Config.FlyStepDistance)
+		local nextPos = currentPos + (toTarget.Unit * math.min(remaining, step))
+		if labelText then setStatus(string.format("%s [เหลือ %.0f]", labelText, remaining)) end
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		hrp.CFrame = CFrame.new(nextPos, nextPos + toTarget.Unit)
+	end
+
+	if hum then hum.PlatformStand = origPlatformStand end
+	for part, canCollide in pairs(origNoclip) do
+		if part and part.Parent then part.CanCollide = canCollide end
+	end
+	if hrp and hrp.Parent then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+	end
+	AutoState.IsFlying = false
+	return true
+end
+
+local function flyToPosition(goalCenter, labelText)
+	local _, hrp = getAliveCharacterAndHRP()
+	if not hrp or not goalCenter then return false end
+	local flatDir = Vector3.new(hrp.Position.X - goalCenter.X, 0, hrp.Position.Z - goalCenter.Z)
+	if flatDir.Magnitude < 0.01 then flatDir = Vector3.new(0, 0, 1) end
+	local goalPos = goalCenter + (flatDir.Unit * Config.ApproachOffset)
+	local lookDir = Vector3.new(goalCenter.X - goalPos.X, 0, goalCenter.Z - goalPos.Z)
+	if lookDir.Magnitude < 0.01 then lookDir = Vector3.new(0, 0, -1) end
+	return flyToExactCFrame(CFrame.new(goalPos, goalPos + lookDir.Unit), labelText)
+end
+
+-- ======================
+-- 6. ซื้อของขลัง + ใช้หุ่นพยนต์ 10 ชิ้น (เว้น 2 วิ) + ฝึกวิชา
+-- ======================
+local function useCharmItem(itemId, itemKeywords)
+	local used = false
+	if SkillFn and itemId then
+		local ok, res = pcall(function()
+			return SkillFn:InvokeServer("UseItem", { Id = itemId })
+		end)
+		if ok and type(res) == "table" and res.Success then
+			used = true
+		end
+	end
+
+	local char = player.Character
+	local backpack = player:FindFirstChild("Backpack")
+	local targetTool = nil
+	for _, container in ipairs({ char, backpack }) do
+		if container then
+			for _, item in ipairs(container:GetChildren()) do
+				if item:IsA("Tool") then
+					local n = item.Name or ""
+					if n == itemId then
+						targetTool = item
+						break
+					end
+					for _, kw in ipairs(itemKeywords or {}) do
+						if string.find(n, kw, 1, true) then
+							targetTool = item
+							break
+						end
+					end
+				end
+				if targetTool then break end
+			end
+		end
+		if targetTool then break end
+	end
+
+	if targetTool then
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum and targetTool.Parent ~= char then
+			pcall(function() hum:EquipTool(targetTool) end)
+			task.wait(0.12)
+		end
+		pcall(function() targetTool:Activate() end)
+		local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+		clickAtScreenPos(vp.X * 0.5, vp.Y * 0.5)
+		used = true
+	end
+
+	return used
+end
+
+local function findBuyX1ButtonInCard(itemKeywords)
+	for _, gui in ipairs(playerGui:GetChildren()) do
+		if gui ~= screenGui and gui:IsA("ScreenGui") and gui.Enabled then
+			for _, desc in ipairs(gui:GetDescendants()) do
+				if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Visible then
+					local rawTxt = desc.Text or ""
+					for _, kw in ipairs(itemKeywords or {}) do
+						if string.find(rawTxt, kw, 1, true) then
+							local card = desc
+							for _ = 1, 7 do
+								if card.Parent and card.Parent:IsA("GuiObject") then
+									card = card.Parent
+									for _, sub in ipairs(card:GetDescendants()) do
+										if (sub:IsA("TextButton") or sub:IsA("ImageButton")) and sub.Visible then
+											local bTxt = sub.Text or ""
+											local subLbl = sub:FindFirstChildWhichIsA("TextLabel", true)
+											if bTxt == "" and subLbl then bTxt = subLbl.Text or "" end
+											if string.find(bTxt, "ซื้อ x1", 1, true) or string.find(bTxt, "ซื้อx1", 1, true) then
+												return sub
+											end
+										end
+									end
+								else
+									break
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function buyShopItemOnce(itemId, itemKeywords)
+	local cardBuyBtn = findBuyX1ButtonInCard(itemKeywords)
+	if cardBuyBtn then
+		local fired = false
+		if type(getconnections) == "function" then
+			for _, conn in ipairs(getconnections(cardBuyBtn.MouseButton1Click) or {}) do
+				pcall(conn.Fire, conn)
+				fired = true
+			end
+			for _, conn in ipairs(getconnections(cardBuyBtn.Activated) or {}) do
+				pcall(conn.Fire, conn)
+				fired = true
+			end
+		end
+		if fired then
+			return true, cardBuyBtn.Name .. " (x1)"
+		end
+	end
+
+	local candidates = {}
+	for _, desc in ipairs(ReplicatedStorage:GetDescendants()) do
+		if desc:IsA("RemoteFunction") or desc:IsA("RemoteEvent") then
+			local n = string.lower(desc.Name)
+			if string.find(n, "buy", 1, true)
+				or string.find(n, "shop", 1, true)
+				or string.find(n, "market", 1, true)
+				or string.find(n, "charm", 1, true)
+				or string.find(n, "item", 1, true)
+				or desc == SkillFn
+				or desc == TrainFn
+			then
+				table.insert(candidates, desc)
+			end
+		end
+	end
+
+	local payloads = {
+		{ "BuyItem", { Id = itemId, Count = 1 } },
+		{ "BuyItem", { Id = itemId, Qty = 1 } },
+		{ "BuyItem", { Id = itemId, Amount = 1 } },
+		{ "BuyCharm", { Id = itemId, Count = 1 } },
+		{ "Buy", { Id = itemId, Count = 1 } },
+		{ "Purchase", { Id = itemId, Count = 1 } },
+		{ "BuyItem", itemId, 1 },
+		{ "Buy", itemId, 1 },
+	}
+
+	for _, rem in ipairs(candidates) do
+		for _, p in ipairs(payloads) do
+			local ok, res = pcall(function()
+				if rem:IsA("RemoteFunction") then
+					return rem:InvokeServer(p[1], p[2], p[3])
+				else
+					rem:FireServer(p[1], p[2], p[3])
+					return true
+				end
+			end)
+			if ok and type(res) == "table" and res.Success == true then
+				return true, rem.Name
+			end
+		end
+	end
+
+	return false, nil
+end
+
+local function flyToMerchantAndBuyQuantity(itemId, itemKeywords, qtyTarget, labelPrefix)
+	local npcPos = findDarkMarketNpcPosition()
+	if not npcPos then
+		return 0, false
+	end
+
+	setStatus(string.format("%s: บินไปหาหมอผีเฒ่าจำปี...", labelPrefix))
+	flyToPosition(npcPos, labelPrefix .. ": บินไปหมอผีเฒ่าจำปี")
+	task.wait(0.25)
+	triggerInteractNearby({ "หมอผีเฒ่าจำปี", "ตลาดมืด", "เรียนวิชา" })
+	task.wait(0.4)
+
+	local boughtCount = 0
+	for _ = 1, qtyTarget do
+		if AutoState.AutoKillSaming == false and labelPrefix == "ฆ่าสมิง" then break end
+		local ok = buyShopItemOnce(itemId, itemKeywords)
+		if not ok then
+			triggerInteractNearby({ "หมอผีเฒ่าจำปี", "ตลาดมืด", "เรียนวิชา" })
+			task.wait(0.25)
+			ok = buyShopItemOnce(itemId, itemKeywords)
+		end
+		boughtCount = boughtCount + 1
+		if ok then
+			setStatus(string.format("%s: ซื้อหุ่นพยนต์แล้ว %d/%d", labelPrefix, boughtCount, qtyTarget))
+		else
+			setStatus(string.format("%s: ส่งคำสั่งซื้อหุ่นพยนต์ %d/%d", labelPrefix, boughtCount, qtyTarget))
+		end
+		task.wait(0.18)
+	end
+
+	return boughtCount, true
+end
+
+local function runAutoKillSamingRoutine()
+	while AutoState.AutoKillSaming do
+		local bought, foundNpc = flyToMerchantAndBuyQuantity(
+			"PuppetCharm",
+			{ "หุ่นพยนต์", "PuppetCharm" },
+			Config.BossDollBuyTarget,
+			"ฆ่าสมิง"
+		)
+		if not AutoState.AutoKillSaming then break end
+		if not foundNpc then
+			setStatus("ฆ่าสมิง: สแกนกว้างไม่พบจุดหมอผีเฒ่าจำปี (รอ 2 วิ)...")
+			task.wait(2.0)
+		else
+			setDebug("ซื้อหุ่นพยนต์ครบ " .. tostring(bought) .. " ชิ้น -> สแกนหาสมิงจ่าฝูง")
+			local bossPos = findSamingBossPosition()
+			if bossPos then
+				flyToPosition(bossPos, "ฆ่าสมิง: บินไปหาสมิงจ่าฝูง")
+				task.wait(0.25)
+
+				for useIdx = 1, Config.BossDollUseTarget do
+					if not AutoState.AutoKillSaming then break end
+					local latestBossPos = findSamingBossPosition()
+					if latestBossPos then
+						local _, hrp = getAliveCharacterAndHRP()
+						if hrp and (hrp.Position - latestBossPos).Magnitude > 14 then
+							flyToPosition(latestBossPos, "ฆ่าสมิง: ตามสมิงจ่าฝูง")
+						end
+					end
+
+					useCharmItem("PuppetCharm", { "หุ่นพยนต์", "PuppetCharm" })
+					setStatus(string.format("ฆ่าสมิง: ใช้หุ่นพยนต์ %d/%d (เว้น 2 วิ)", useIdx, Config.BossDollUseTarget))
+					setDebug(string.format("หุ่นพยนต์ %d/%d | รอ %.1f วิ", useIdx, Config.BossDollUseTarget, Config.BossDollUseInterval))
+
+					if useIdx < Config.BossDollUseTarget then
+						local waited = 0
+						while waited < Config.BossDollUseInterval and AutoState.AutoKillSaming do
+							waited = waited + task.wait(0.1)
+						end
+					end
+				end
+			else
+				setStatus("ฆ่าสมิง: ซื้อครบแล้ว แต่ยังไม่พบสมิงจ่าฝูงในแมพ (รอ 2 วิ)...")
+				task.wait(2.0)
+			end
+		end
+
+		if AutoState.AutoKillSaming then
+			setStatus("ฆ่าสมิง: ครบ 10 หุ่นแล้ว รอ 2 วิก่อนเริ่มรอบใหม่...")
+			task.wait(2.0)
+		end
+	end
+end
+
+local function startTrainingMode(modeKey, labelText)
+	AutoState.TrainModeActive = modeKey
+	setStatus("สแกนกว้างหาจุด: " .. labelText)
+	task.spawn(function()
+		while AutoState.TrainModeActive == modeKey do
+			local spotPos = findTrainingSpotPosition(modeKey)
+			if spotPos then
+				local _, hrp = getAliveCharacterAndHRP()
+				if hrp and (hrp.Position - spotPos).Magnitude > 4 then
+					flyToPosition(spotPos, "ฝึกวิชา: " .. labelText)
+				end
+				triggerInteractNearby({ "นั่งสมาธิ", "วงสมาธิ", "หม้อว่าน", "แท่นคาถา", "ฝึก" })
+				if modeKey == "MantraAlt" then
+					AutoState.AutoChant = true
+					refreshExtraTogglesUI()
+				end
+				setStatus("อยู่จุดฝึก: " .. labelText)
+			else
+				setStatus("ไม่พบจุด " .. labelText .. " (ลองขยับเข้าใกล้โซนหมอผีก่อน)")
+			end
+			task.wait(2.0)
+		end
+	end)
+end
+
+-- ======================
+-- 7. Event ของระบบฝึกฝน & สกิล & ขุดกรุ
+-- ======================
+if TrainEvent then
+	TrainEvent.OnClientEvent:Connect(function(kind, payload)
+		if kind == "State" then AutoState.TrainState = payload or {}
+		elseif kind == "Disturb" and AutoState.AutoShoo and not isRestartingGuard() and TrainFn then
+			pcall(function()
+				TrainFn:InvokeServer("Shoo")
+				if SoundFX and SoundFX.WOOD and SoundFX.Play then SoundFX.Play(SoundFX.WOOD, 0.35, 1.25) end
+			end)
+		end
+	end)
+end
+
+if SkillEvent then
+	SkillEvent.OnClientEvent:Connect(function(kind, payload)
+		if kind == "State" and type(payload) == "table" then
+			AutoState.Cooldowns = {}
+			for k, v in pairs(payload.Cooldowns or {}) do AutoState.Cooldowns[k] = os.clock() + (tonumber(v) or 0) end
+		elseif kind == "Cooldown" and type(payload) == "table" and payload.Id then
+			AutoState.Cooldowns[payload.Id] = os.clock() + (tonumber(payload.Time) or 0)
+		elseif kind == "Buffs" then AutoState.Buffs = payload or {} end
+	end)
+end
+
+local function stepAutoChant()
+	if not AutoState.AutoChant or not TrainEvent or isRestartingGuard() then return end
+	if AutoState.TrainState.Mode ~= "Mantra" or (AutoState.TrainState.Paused or 0) > 0 then return end
+	local now = os.clock()
+	local gap = 1 / math.clamp(Config.ChantCPS, 1, TrainingConfig.MaxClicksPerSec or 8)
+	if now - AutoState.LastChantTime >= gap then
+		AutoState.LastChantTime = now
+		TrainEvent:FireServer("Chant", 1)
+	end
+end
+
+local function stepAutoCast()
+	if not AutoState.AutoCast or not SkillEvent or isRestartingGuard() then return end
+	local now = os.clock()
+	if now - AutoState.LastCastTime < 0.2 then return end
+	for slot = 1, (SkillConfig.Slots or 4) do
+		if AutoState.CastSlot[slot] then
+			local equip = AutoState.TrainState.Equip
+			local skillId = (type(equip) == "table" and equip[slot] and equip[slot] ~= false and equip[slot]) or (SkillConfig.Skills and SkillConfig.Skills[slot] and SkillConfig.Skills[slot].Id)
+			if skillId and now >= (AutoState.Cooldowns[skillId] or 0) then
+				AutoState.LastCastTime = now
+				SkillEvent:FireServer("Cast", slot)
+				break
+			end
+		end
+	end
+end
+
+local fovTween = nil
+local function stepAutoSprint()
+	local _, hrp, hum = getAliveCharacterAndHRP()
+	if not hrp or not hum or AutoState.IsFlying or AutoState.IsSafeHealing then return end
+	local bonus = math.clamp(tonumber(player:GetAttribute("SpeedBonus")) or 0, 0, 0.5)
+	local activeMove = AutoState.AutoSprint and not isRestartingGuard() and (hum.MoveDirection.Magnitude > 0.05)
+	hum.WalkSpeed = (activeMove and Config.SprintBaseWalk or Config.NormalWalk) * (bonus + 1)
+	local cam = workspace.CurrentCamera
+	if cam then
+		if fovTween then fovTween:Cancel() end
+		fovTween = TweenService:Create(cam, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { FieldOfView = activeMove and Config.SprintFOV or Config.NormalFOV })
+		fovTween:Play()
+	end
+end
+
+local function stepTradeAlert()
+	if not AutoState.TradeAlert then return end
+	local sianUi = playerGui:FindFirstChild("SianUI")
+	local tradeWin = sianUi and sianUi:FindFirstChild("TradeWindow", true)
+	if tradeWin then
+		local warnLbl = tradeWin:FindFirstChild("TradeWarning", true)
+		if warnLbl and warnLbl.Visible then setDebug("อีกฝ่ายเปลี่ยนของในหน้าเทรด!") end
+	end
+end
+
+-- ======================
+-- 8. ขุดกระดาน 7x5 แบบช้าๆ + ลูปหลัก + ปุ่มควบคุม
+-- ======================
+local function resetBoardState()
+	AutoState.ClickedBoardKeys = {}
+	AutoState.TileClues = {}
+	AutoState.PendingClueTile = nil
+end
+
+local function parseCurrentClueDistance()
+	for _, gui in ipairs(playerGui:GetChildren()) do
+		if gui ~= screenGui and gui:IsA("ScreenGui") and gui.Enabled then
+			for _, desc in ipairs(gui:GetDescendants()) do
+				if desc:IsA("TextLabel") and desc.Visible then
+					local t = desc.Text or ""
+					if not string.find(t, "ห่างจากพระ", 1, true) and not string.find(t, "คำใบ้ความร้อน", 1, true) then
+						if string.find(t, "ร้อนจัด", 1, true) then return 1
+						elseif string.find(t, "อุ่น", 1, true) then return 2
+						elseif string.find(t, "เย็นๆ", 1, true) then return 3
+						elseif string.find(t, "เย็นเฉียบ", 1, true) then return 4 end
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function isBrownDirtTile(obj)
+	local c = nil
+	if obj:IsA("GuiButton") or obj:IsA("Frame") then c = obj.BackgroundColor3
+	elseif obj:IsA("ImageButton") or obj:IsA("ImageLabel") then c = obj.ImageColor3 end
+	if not c then return false end
+	return (c.R >= 0.22 and c.R <= 0.65) and (c.G >= 0.14 and c.G <= 0.50) and (c.B >= 0.05 and c.B <= 0.35) and (c.R > c.B + 0.08)
+end
+
+local function getDigBoardTiles7x5()
+	local boardTitle = findTextObjectContaining("ขุดหาพระ:")
+	local root = boardTitle
+	if root then
+		for _ = 1, 6 do
+			if root.Parent and root.Parent:IsA("GuiObject") then root = root.Parent else break end
+		end
+	end
+	local searchRoots = {}
+	if root then table.insert(searchRoots, root) end
+	for _, gui in ipairs(playerGui:GetChildren()) do
+		if gui ~= screenGui and gui:IsA("ScreenGui") and gui.Enabled then table.insert(searchRoots, gui) end
+	end
+
+	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+	local rawTiles, seenPos = {}, {}
+
+	for _, container in ipairs(searchRoots) do
+		for _, obj in ipairs(container:GetDescendants()) do
+			if obj:IsA("GuiButton") and obj.Visible and not isCloseButtonObject(obj) then
+				local sz, pos = obj.AbsoluteSize, obj.AbsolutePosition
+				local isSquare = math.abs(sz.X - sz.Y) <= 18
+				local validSize = sz.X >= 36 and sz.X <= 145 and sz.Y >= 36 and sz.Y <= 145
+				local inLeftGrid = pos.X >= 15 and (pos.X + sz.X) <= (vp.X * 0.62) and pos.Y >= 135
+				local txt = obj.Text or ""
+				local isCloseOrFlag = string.find(txt, "X", 1, true) or string.find(txt, "x", 1, true) or string.find(txt, "ปักธง", 1, true)
+				if isSquare and validSize and inLeftGrid and not isCloseOrFlag and isBrownDirtTile(obj) then
+					local posKey = string.format("%.0f_%.0f", pos.X, pos.Y)
+					if not seenPos[posKey] then
+						seenPos[posKey] = true
+						table.insert(rawTiles, { obj = obj, cx = pos.X + sz.X * 0.5, cy = pos.Y + sz.Y * 0.5, key = posKey })
+					end
+				end
+			end
+		end
+		if #rawTiles >= 35 then break end
+	end
+
+	table.sort(rawTiles, function(a, b)
+		if math.abs(a.cy - b.cy) > 18 then return a.cy < b.cy end
+		return a.cx < b.cx
+	end)
+
+	local rowIdx, colIdx, lastRowY = 1, 0, nil
+	for _, tile in ipairs(rawTiles) do
+		if not lastRowY or math.abs(tile.cy - lastRowY) > 18 then
+			if lastRowY then rowIdx = rowIdx + 1 end
+			lastRowY = tile.cy
+			colIdx = 1
+		else
+			colIdx = colIdx + 1
+		end
+		tile.row, tile.col = rowIdx, colIdx
+	end
+	return rawTiles
+end
+
+local function pickSmartTile7x5(tiles)
+	if #tiles == 0 then return nil end
+	if AutoState.PendingClueTile then
+		local distHint = parseCurrentClueDistance()
+		if distHint then
+			table.insert(AutoState.TileClues, { row = AutoState.PendingClueTile.row, col = AutoState.PendingClueTile.col, dist = distHint })
+		end
+		AutoState.PendingClueTile = nil
+	end
+
+	local unclicked = {}
+	for _, tile in ipairs(tiles) do
+		if not AutoState.ClickedBoardKeys[tile.key] then table.insert(unclicked, tile) end
+	end
+	if #unclicked == 0 then return nil end
+
+	if #AutoState.TileClues == 0 then
+		for _, tile in ipairs(unclicked) do
+			if tile.row == 3 and tile.col == 4 then return tile end
+		end
+		return unclicked[math.ceil(#unclicked * 0.5)]
+	end
+
+	local bestTile, bestScore = unclicked[1], -999999
+	for _, tile in ipairs(unclicked) do
+		local score = 0
+		for _, clue in ipairs(AutoState.TileClues) do
+			local cheb = math.max(math.abs(tile.row - clue.row), math.abs(tile.col - clue.col))
+			if clue.dist == 4 then
+				score = score + ((cheb >= 4) and 10 or -15)
+			else
+				local diff = math.abs(cheb - clue.dist)
+				score = score + ((diff == 0) and 15 or ((diff == 1) and 4 or -12))
+			end
+		end
+		if score > bestScore then
+			bestScore, bestTile = score, tile
+		end
+	end
+	return bestTile
+end
+
+local function stepAutoDigBoard()
+	local now = os.clock()
+	if now - AutoState.LastDigTime < Config.DigClickDelay then return end
+	AutoState.LastDigTime = now
+
+	local tiles = getDigBoardTiles7x5()
+	local openedCount = 0
+	for _ in pairs(AutoState.ClickedBoardKeys) do openedCount = openedCount + 1 end
+	setDebug(string.format("กระดาน:%dช่อง | เปิด:%d/9", #tiles, openedCount))
+
+	local chosen = pickSmartTile7x5(tiles)
+	if not chosen then
+		setStatus("เปิดครบช่องบนกระดานแล้ว รอสรุปผล...")
+		return
+	end
+	AutoState.ClickedBoardKeys[chosen.key] = true
+	AutoState.PendingClueTile = chosen
+	setStatus(string.format("ค่อยๆ ขุด [%d,%d] (เปิด %d/9)", chosen.row, chosen.col, openedCount + 1))
+	clickAtScreenPos(chosen.cx, chosen.cy)
+	task.wait(Config.DigStepPause)
+end
+
+local function isBlockedPrompt(prompt)
+	local combined = string.lower((prompt.ActionText or "") .. " " .. (prompt.ObjectText or "") .. " " .. ((prompt:FindFirstAncestorWhichIsA("Model") or prompt.Parent) and (prompt:FindFirstAncestorWhichIsA("Model") or prompt.Parent).Name or ""))
+	for _, bad in ipairs({ "ร้าน", "แผง", "เช่า", "ส่องพระ", "ขาย", "เซอร์", "shop", "stall", "market", "npc" }) do
+		if string.find(combined, string.lower(bad), 1, true) then return true end
+	end
+	return false
+end
+
+local function isGraveVaultPrompt(prompt)
+	if not prompt:IsA("ProximityPrompt") or not prompt.Enabled or isBlockedPrompt(prompt) then return false end
+	local a, o = prompt.ActionText or "", prompt.ObjectText or ""
+	if string.find(a, "ขุดกรุ", 1, true) or string.find(o, "กรุพระลึกลับ", 1, true) or string.find(o, "กรุลึกลับ", 1, true) or string.find(a, "ขุด", 1, true) then
+		return true
+	end
+	local anc = prompt:FindFirstAncestorWhichIsA("Model") or prompt.Parent
+	local full = string.lower((anc and anc.Name or "") .. " " .. (prompt.Parent and prompt.Parent.Name or ""))
+	return string.find(full, "กรุพระ", 1, true) or string.find(full, "กรุลึกลับ", 1, true) or string.find(full, "vault", 1, true)
+end
+
+local function isRecentlyVisited(key)
+	local visitedAt = AutoState.VisitedTargets[key]
+	if not visitedAt then return false end
+	if (os.clock() - visitedAt) <= Config.VisitedExpireSeconds then return true end
+	AutoState.VisitedTargets[key] = nil
+	return false
+end
+
+local function scanGraveVaultSpots(excludeKey)
+	local _, hrp = getAliveCharacterAndHRP()
+	if not hrp then return {}, nil end
+	local found, fallback = {}, {}
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if desc:IsA("ProximityPrompt") and isGraveVaultPrompt(desc) then
+			local pos = getPartPosition(desc.Parent)
+			if pos then
+				local dist = (pos - hrp.Position).Magnitude
+				if dist <= Config.ScanMaxDistance then
+					local key = string.format("%.0f_%.0f_%.0f", pos.X, pos.Y, pos.Z)
+					local item = { key = key, pos = pos, dist = dist }
+					table.insert(fallback, item)
+					if key ~= excludeKey and not isRecentlyVisited(key) then table.insert(found, item) end
+				end
+			end
+		end
+	end
+	local pool = (#found > 0) and found or fallback
+	table.sort(pool, function(a, b) return a.dist < b.dist end)
+	return pool, pool[1]
+end
+
+local function markCurrentReturnSpot()
+	local _, hrp = getAliveCharacterAndHRP()
+	if not hrp then setStatus("ตัวละครยังไม่พร้อม ยังมาร์คจุดไม่ได้"); return end
+	AutoState.MarkedReturnCFrame = hrp.CFrame
+	refreshCounterInfo()
+	setStatus("มาร์คจุดกลับเรียบร้อยแล้ว")
+end
+
+local function executeReturnToMark()
+	if not AutoState.MarkedReturnCFrame then
+		setStatus("ยังไม่ได้มาร์คจุดกลับ")
+		AutoState.PendingReturnToMark = false
+		return
+	end
+	flyToExactCFrame(AutoState.MarkedReturnCFrame, "ครบเป้า! กำลังกลับจุดมาร์ค")
+	AutoState.PendingReturnToMark = false
+	AutoState.FarmedCount = 0
+	refreshCounterInfo()
+	if Config.PauseAfterReturn then
+		AutoState.Enabled = false
+		refreshToggleUI()
+		setStatus("กลับถึงจุดมาร์คและหยุดออโต้แล้ว")
+	else
+		setStatus("กลับถึงจุดมาร์คแล้ว เริ่มนับรอบใหม่")
+	end
+end
+
+local function recordFarmSuccess()
+	AutoState.FarmedCount = AutoState.FarmedCount + 1
+	refreshCounterInfo()
+	if AutoState.MarkedReturnCFrame and AutoState.FarmedCount >= Config.FarmTargetCount then
+		AutoState.PendingReturnToMark = true
+	end
+end
+
+local function saveSlotSpot(slot)
+	local _, hrp = getAliveCharacterAndHRP()
+	if not hrp then setStatus("ตัวละครยังไม่พร้อม ยังเซฟจุดไม่ได้"); return end
+	AutoState.SavedSpots[slot] = hrp.CFrame
+	refreshSlotButtons()
+	setStatus(string.format("เซฟจุด %d (%.0f, %.0f, %.0f) แล้ว", slot, hrp.Position.X, hrp.Position.Y, hrp.Position.Z))
+end
+
+local function hasAnyRouteSpot()
+	for i = Config.RouteMinSlot, Config.RouteMaxSlot do
+		if AutoState.SavedSpots[i] then return true end
+	end
+	return false
+end
+
+local function ensureValidRouteIndex()
+	if AutoState.RouteIndex < Config.RouteMinSlot then
+		AutoState.RouteIndex, AutoState.RouteDir = Config.RouteMinSlot, 1
+	elseif AutoState.RouteIndex > Config.RouteMaxSlot then
+		AutoState.RouteIndex, AutoState.RouteDir = Config.RouteMaxSlot, -1
+	end
+	for _ = 1, 18 do
+		if AutoState.SavedSpots[AutoState.RouteIndex] then return AutoState.RouteIndex end
+		local nextIdx = AutoState.RouteIndex + AutoState.RouteDir
+		if nextIdx > Config.RouteMaxSlot then AutoState.RouteDir = -1; nextIdx = Config.RouteMaxSlot - 1
+		elseif nextIdx < Config.RouteMinSlot then AutoState.RouteDir = 1; nextIdx = Config.RouteMinSlot + 1 end
+		AutoState.RouteIndex = math.clamp(nextIdx, Config.RouteMinSlot, Config.RouteMaxSlot)
+	end
+	return nil
+end
+
+local function moveToNextRouteSlot()
+	local nextIdx = AutoState.RouteIndex + AutoState.RouteDir
+	if nextIdx > Config.RouteMaxSlot then AutoState.RouteDir = -1; nextIdx = Config.RouteMaxSlot - 1
+	elseif nextIdx < Config.RouteMinSlot then AutoState.RouteDir = 1; nextIdx = Config.RouteMinSlot + 1 end
+	AutoState.RouteIndex = math.clamp(nextIdx, Config.RouteMinSlot, Config.RouteMaxSlot)
+	AutoState.CurrentSpotSlot, AutoState.SpotStartTime = nil, 0
+	local slot = ensureValidRouteIndex()
+	if slot then
+		flyToPosition(AutoState.SavedSpots[slot].Position, string.format("ไปจุด %d (%s)", slot, AutoState.RouteDir == 1 and "ไป 1->9" or "ย้อนกลับ 9->1"))
+		AutoState.CurrentSpotSlot, AutoState.SpotStartTime = slot, os.clock()
+	end
+end
+
+local function holdKeyE(duration, labelPrefix)
+	setStatus(string.format("%sกด E ค้าง %.1f วิ...", labelPrefix or "", duration))
+	sendKey(Enum.KeyCode.E, true)
+	local elapsed = 0
+	while elapsed < duration and AutoState.Enabled and not isLowHealth() and select(2, getAliveCharacterAndHRP()) do
+		elapsed = elapsed + task.wait(0.03)
+	end
+	sendKey(Enum.KeyCode.E, false)
+end
+
+local function hookCharacter(char)
+	local hum = char:WaitForChild("Humanoid", 10)
+	if hum then
+		hum.Died:Connect(function()
+			AutoState.IsFlying, AutoState.IsSafeHealing, AutoState.SafeReturnCFrame = false, false, nil
+			releaseHeldKeys()
+			AutoState.Busy, AutoState.CurrentSpotSlot, AutoState.SpotStartTime, AutoState.CurrentTargetKey = false, nil, 0, nil
+			resetBoardState()
+			if AutoState.Enabled then setStatus("ตัวละครตาย -> รอเกิดใหม่แล้วฟาร์มต่อ...") end
+		end)
+	end
+end
+
+if player.Character then hookCharacter(player.Character) end
+player.CharacterAdded:Connect(function(char)
+	hookCharacter(char)
+	if AutoState.Enabled then
+		task.wait(0.4)
+		AutoState.Busy, AutoState.IsSafeHealing, AutoState.SafeReturnCFrame = false, false, nil
+		AutoState.CurrentSpotSlot, AutoState.SpotStartTime, AutoState.CurrentTargetKey = nil, 0, nil
+		resetBoardState()
+	end
+end)
+
+task.spawn(function()
+	while true do
+		if AutoState.Enabled and not isRestartingGuard() and not AutoState.Busy then
+			if not select(2, getAliveCharacterAndHRP()) then
+				setStatus("รอตัวละครเกิดใหม่...")
+				task.wait(0.12)
+			else
+				AutoState.Busy = true
+				if isLowHealth() and not isDigBoardOpen() and not isLockpickScreenOpen() then
+					runSafeHealLoop()
+				elseif isFoundAmuletPopupOpen() then
+					setDebug("ขุดเจอพระ -> กดตกลงสีเขียว")
+					setStatus("ขุดเจอพระ! กด ตกลง แล้ววาปฟาร์มต่อ")
+					resetBoardState()
+					recordFarmSuccess()
+					AutoState.CurrentTargetKey = nil
+					clickGreenConfirmButton()
+					task.wait(0.25)
+					if AutoState.PendingReturnToMark then executeReturnToMark()
+					elseif not AutoState.AutoScanSpawn and hasAnyRouteSpot() then moveToNextRouteSlot() end
+				elseif os.clock() < AutoState.DigBonusTransitionUntil then
+					if isGuideScreenOpen() or isDigBoardOpen() or isFoundAmuletPopupOpen() then AutoState.DigBonusTransitionUntil = 0
+					else setStatus("ค่อยๆ รอเปิดหน้าต่างขุดต่อ..."); task.wait(0.08) end
+				elseif isFailPopupOpen() then
+					setDebug("หาพระไม่เจอ -> กดตกลง")
+					setStatus("หาพระไม่เจอ -> กด ตกลง")
+					resetBoardState()
+					clickKeywordButton("ตกลง")
+					AutoState.CurrentTargetKey = nil
+					task.wait(0.25)
+				elseif isSuccessScreenOpen() then
+					setDebug("หน้าสรุปผล")
+					resetBoardState()
+					AutoState.CurrentTargetKey = nil
+					if AutoState.AutoDigBonus and findTextObjectContaining("เปิดกรุชั้นแรกสำเร็จ") ~= nil then
+						setStatus("ค่อยๆ กด ขุดต่อ! รอหน้าต่าง...")
+						recordFarmSuccess()
+						clickDigBonusAndWaitBoard()
+					else
+						setStatus("รับของเสร็จ -> เก็บของแล้วฟาร์มต่อ")
+						recordFarmSuccess()
+						clickCollectHomeInstant()
+						task.wait(0.25)
+						if AutoState.PendingReturnToMark then executeReturnToMark()
+						elseif not AutoState.AutoScanSpawn and hasAnyRouteSpot() then moveToNextRouteSlot() end
+					end
+				elseif isGuideScreenOpen() then
+					AutoState.DigBonusTransitionUntil = 0
+					setDebug("หน้าวิธีเล่น")
+					setStatus("หน้าวิธีเล่น -> ค่อยๆ กด เริ่มขุด")
+					resetBoardState()
+					task.wait(0.25)
+					clickKeywordButton("เริ่มขุด")
+					task.wait(0.2)
+				elseif isDigBoardOpen() then
+					AutoState.DigBonusTransitionUntil = 0
+					stepAutoDigBoard()
+					task.wait(0.05)
+				elseif AutoState.PendingReturnToMark then
+					executeReturnToMark()
+				elseif isLockpickScreenOpen() then
+					local needle, zone, info = getNeedleAndYellowZone()
+					setDebug(info)
+					if AutoState.AutoPushPin then
+						triggerPushPinScan(false)
+					elseif needle and zone then
+						local needleY = needle.AbsolutePosition.Y + (needle.AbsoluteSize.Y * 0.5)
+						local zoneTop = zone.AbsolutePosition.Y - Config.ZonePadding
+						local zoneBottom = zone.AbsolutePosition.Y + zone.AbsoluteSize.Y + Config.ZonePadding
+						setStatus(string.format("มินิเกม | เข็ม:%.0f โซน:%.0f-%.0f", needleY, zoneTop, zoneBottom))
+						if needleY >= zoneTop and needleY <= zoneBottom then
+							triggerPushPinScan(true)
+							task.wait(0.06)
+						end
+					else
+						setStatus("รอเข็มหรือโซนสีเหลือง...")
+					end
+					task.wait(0.03)
+				else
+					if AutoState.AutoScanSpawn then
+						local list, nearest = scanGraveVaultSpots(AutoState.CurrentTargetKey)
+						if nearest then
+							AutoState.CurrentTargetKey = nearest.key
+							setDebug(string.format("เจอ %d กรุ | ครบ %d/%d", #list, AutoState.FarmedCount, Config.FarmTargetCount))
+							flyToPosition(nearest.pos, "ไปขุดกรุ")
+							holdKeyE(Config.HoldEDuration, "ขุดกรุ: ")
+							AutoState.VisitedTargets[nearest.key] = os.clock()
+							if AutoState.Enabled and not isLowHealth() and not isLockpickScreenOpen() and not isSuccessScreenOpen() and not isGuideScreenOpen() and not isDigBoardOpen() and not isFailPopupOpen() and not isFoundAmuletPopupOpen() then
+								local _, nextSpot = scanGraveVaultSpots(nearest.key)
+								AutoState.CurrentTargetKey = nextSpot and nextSpot.key or nil
+							end
+						else
+							setDebug(string.format("ไม่พบกรุ | ครบ %d/%d", AutoState.FarmedCount, Config.FarmTargetCount))
+							holdKeyE(Config.HoldEDuration, "ไม่เจอจุด: ")
+						end
+						task.wait(0.12)
+					else
+						if hasAnyRouteSpot() then
+							local slot = ensureValidRouteIndex()
+							if slot then
+								if AutoState.CurrentSpotSlot ~= slot or AutoState.SpotStartTime == 0 then
+									flyToPosition(AutoState.SavedSpots[slot].Position, string.format("ไปจุด %d (%s)", slot, AutoState.RouteDir == 1 and "ไป 1->9" or "ย้อนกลับ 9->1"))
+									AutoState.CurrentSpotSlot, AutoState.SpotStartTime = slot, os.clock()
+								end
+								local remainAtSpot = math.max(0, Config.SpotStayDuration - (os.clock() - AutoState.SpotStartTime))
+								setDebug(string.format("จุด %d เหลือ %.1fวิ | ครบ %d/%d", AutoState.RouteIndex, remainAtSpot, AutoState.FarmedCount, Config.FarmTargetCount))
+								if remainAtSpot <= 0 then
+									moveToNextRouteSlot()
+								else
+									holdKeyE(Config.HoldEDuration, string.format("จุด %d: ", AutoState.RouteIndex))
+									while AutoState.Enabled and not isLowHealth() and not isLockpickScreenOpen() and not isSuccessScreenOpen() and not isGuideScreenOpen() and not isDigBoardOpen() and not isFailPopupOpen() and not isFoundAmuletPopupOpen() do
+										local left = Config.SpotStayDuration - (os.clock() - AutoState.SpotStartTime)
+										if left <= 0 then break end
+										setStatus(string.format("จุด %d: รอครบเวลา (%.1fวิ)...", AutoState.RouteIndex, left))
+										task.wait(0.1)
+									end
+									if AutoState.Enabled and not isLowHealth() and not isLockpickScreenOpen() and not isSuccessScreenOpen() and not isGuideScreenOpen() and not isDigBoardOpen() and not isFailPopupOpen() and not isFoundAmuletPopupOpen() then
+										moveToNextRouteSlot()
+									end
+								end
+							end
+						else
+							setDebug(string.format("ไม่มีจุดเซฟ | ครบ %d/%d", AutoState.FarmedCount, Config.FarmTargetCount))
+							holdKeyE(Config.HoldEDuration, "จุดปัจจุบัน: ")
+						end
+						task.wait(0.12)
+					end
+				end
+				AutoState.Busy = false
+			end
+		else
+			task.wait(0.05)
+		end
+	end
+end)
+
+task.spawn(function()
+	while screenGui.Parent do
+		stepAutoPushPinAssist()
+		stepAutoInspectReal()
+		stepAutoChant()
+		stepAutoCast()
+		stepAutoSprint()
+		stepTradeAlert()
+		task.wait(Config.LoopDelay)
+	end
+end)
+
+local function toggleAutoState()
+	AutoState.Enabled = not AutoState.Enabled
+	if not AutoState.Enabled then
+		AutoState.IsFlying, AutoState.IsSafeHealing, AutoState.SafeReturnCFrame, AutoState.PendingReturnToMark, AutoState.DigBonusTransitionUntil = false, false, nil, false, 0
+		releaseHeldKeys()
+	else
+		AutoState.RouteIndex, AutoState.RouteDir, AutoState.CurrentSpotSlot, AutoState.SpotStartTime, AutoState.CurrentTargetKey, AutoState.VisitedTargets, AutoState.DigBonusTransitionUntil = Config.RouteMinSlot, 1, nil, 0, nil, {}, 0
+		resetBoardState()
+	end
+	refreshToggleUI()
+end
+
+safeToggleBtn.MouseButton1Click:Connect(function()
+	Config.SafeEnabled = not Config.SafeEnabled
+	refreshSafeUI()
+	setStatus(Config.SafeEnabled and "เปิดระบบ Safe เลือดต่ำ (~10%)" or "ปิดระบบ Safe เลือดต่ำ")
+end)
+
+burrowBtn.MouseButton1Click:Connect(function()
+	AutoState.BurrowMode = not AutoState.BurrowMode
+	refreshBurrowUI()
+	setStatus(AutoState.BurrowMode and string.format("เปิดดำดินฟาร์ม (ลึก %.1f)", Config.BurrowDepth) or "ปิดดำดินฟาร์ม")
+end)
+
+digBonusBtn.MouseButton1Click:Connect(function()
+	AutoState.AutoDigBonus = not AutoState.AutoDigBonus
+	refreshDigBonusUI()
+	setStatus(AutoState.AutoDigBonus and "เปิดโหมด ขุดต่อช้าๆ (ห้ามกด X)" or "โหมดจบไว : เก็บของ กลับบ้าน")
+end)
+
+pushPinToggleBtn.MouseButton1Click:Connect(function()
+	AutoState.AutoPushPin = not AutoState.AutoPushPin
+	refreshExtraTogglesUI()
+	setStatus(AutoState.AutoPushPin and "เปิดสแกนหาคำว่า \"ดันสลัก\" ช่วยกดแล้ว" or "ปิดสแกนหาคำว่า \"ดันสลัก\" ช่วยกดแล้ว")
+end)
+
+smartPinAlignBtn.MouseButton1Click:Connect(function()
+	AutoState.SmartPinAlign = not AutoState.SmartPinAlign
+	refreshExtraTogglesUI()
+	setStatus(AutoState.SmartPinAlign and "เปิดช่วยกะจังหวะเข็มตรงโซนทอง" or "ปิดช่วยกะจังหวะ (กดทันทีเมื่อเจอคำว่า ดันสลัก)")
+end)
+
+instantPushPinBtn.MouseButton1Click:Connect(function()
+	local ok = triggerPushPinScan(true)
+	setStatus(ok and "สแกนเจอ \"ดันสลัก\" และกดแล้ว" or "ไม่พบคำว่า \"ดันสลัก\" บนหน้าจอ")
+end)
+
+chantToggleBtn.MouseButton1Click:Connect(function() AutoState.AutoChant = not AutoState.AutoChant; refreshExtraTogglesUI() end)
+shooToggleBtn.MouseButton1Click:Connect(function() AutoState.AutoShoo = not AutoState.AutoShoo; refreshExtraTogglesUI() end)
+castToggleBtn.MouseButton1Click:Connect(function() AutoState.AutoCast = not AutoState.AutoCast; refreshExtraTogglesUI() end)
+sprintToggleBtn.MouseButton1Click:Connect(function() AutoState.AutoSprint = not AutoState.AutoSprint; refreshExtraTogglesUI() end)
+restartGuardBtn.MouseButton1Click:Connect(function() AutoState.SafeRestartGuard = not AutoState.SafeRestartGuard; refreshExtraTogglesUI() end)
+tradeAlertBtn.MouseButton1Click:Connect(function() AutoState.TradeAlert = not AutoState.TradeAlert; refreshExtraTogglesUI() end)
+autoInspectBtn.MouseButton1Click:Connect(function() AutoState.AutoInspectReal = not AutoState.AutoInspectReal; AutoState.ClickedLensKeys = {}; refreshExtraTogglesUI() end)
+autoLensBtn.MouseButton1Click:Connect(function() AutoState.AutoClickLens = not AutoState.AutoClickLens; AutoState.ClickedLensKeys = {}; refreshExtraTogglesUI() end)
+
+bellBtn.MouseButton1Click:Connect(function()
+	local ok = useCharmItem("TempleBell", { "กระดิ่งวัดวาร์ปกลับ", "กระดิ่ง" })
+	setStatus(ok and "ใช้กระดิ่งวัดวาร์ปกลับแล้ว" or "ใช้กระดิ่งไม่ได้ (ไม่มีของหรือคูลดาวน์)")
+end)
+
+healCharmBtn.MouseButton1Click:Connect(function()
+	local ok = useCharmItem("HolyWaterPlus", { "น้ำมนต์", "ฮีล" })
+	setStatus(ok and "ใช้น้ำมนต์ฮีลแล้ว" or "ใช้น้ำมนต์ไม่ได้ (ไม่มีของหรือคูลดาวน์)")
+end)
+
+buyBellBtn.MouseButton1Click:Connect(function()
+	task.spawn(function()
+		local bought, foundNpc = flyToMerchantAndBuyQuantity("TempleBell", { "กระดิ่งวัดวาร์ปกลับ", "กระดิ่ง", "TempleBell" }, 1, "ซื้อกระดิ่ง")
+		if foundNpc and bought > 0 then
+			setStatus("บินไปหมอผีเฒ่าจำปีและซื้อกระดิ่ง x1 แล้ว")
+		elseif foundNpc then
+			setStatus("บินถึงหมอผีเฒ่าจำปีแล้ว (ตรวจสอบเงินหรือปุ่มซื้อ)")
+		else
+			local ok = buyShopItemOnce("TempleBell", { "กระดิ่งวัดวาร์ปกลับ", "กระดิ่ง", "TempleBell" })
+			setStatus(ok and "ซื้อกระดิ่ง x1 แล้ว" or "ไม่พบจุดหมอผีเฒ่าจำปีในแมพ")
+		end
+	end)
+end)
+
+buyDollBtn.MouseButton1Click:Connect(function()
+	task.spawn(function()
+		local bought, foundNpc = flyToMerchantAndBuyQuantity("PuppetCharm", { "หุ่นพยนต์", "PuppetCharm" }, 1, "ซื้อหุ่นพยนต์")
+		if foundNpc and bought > 0 then
+			setStatus("บินไปหมอผีเฒ่าจำปีและซื้อหุ่นพยนต์ x1 แล้ว")
+		elseif foundNpc then
+			setStatus("บินถึงหมอผีเฒ่าจำปีแล้ว (ตรวจสอบเงินหรือปุ่มซื้อ)")
+		else
+			setStatus("ไม่พบจุดหมอผีเฒ่าจำปีในแมพ")
+		end
+	end)
+end)
+
+trainMeditationBtn.MouseButton1Click:Connect(function()
+	startTrainingMode("Meditation", "วงสมาธิกลางดง (x4)")
+end)
+
+trainHerbPotBtn.MouseButton1Click:Connect(function()
+	startTrainingMode("HerbPot", "หม้อว่านหมอผี (x4)")
+end)
+
+trainMantraAltBtn.MouseButton1Click:Connect(function()
+	startTrainingMode("MantraAlt", "แท่นคาถาหมอผี (x4)")
+end)
+
+stopTrainBtn.MouseButton1Click:Connect(function()
+	AutoState.TrainModeActive = nil
+	setStatus("หยุดโหมดฝึกวิชาแล้ว")
+end)
+
+killSamingBtn.MouseButton1Click:Connect(function()
+	AutoState.AutoKillSaming = not AutoState.AutoKillSaming
+	refreshKillSamingUI()
+	if AutoState.AutoKillSaming then
+		task.spawn(runAutoKillSamingRoutine)
+	else
+		setStatus("ปิดโหมดฆ่าสมิงออโต้แล้ว")
+	end
+end)
+
+markReturnBtn.MouseButton1Click:Connect(markCurrentReturnSpot)
+
+goMarkBtn.MouseButton1Click:Connect(function()
+	if not AutoState.MarkedReturnCFrame then setStatus("ยังไม่ได้มาร์คจุดกลับ"); return end
+	flyToExactCFrame(AutoState.MarkedReturnCFrame, "กำลังกลับจุดมาร์ค")
+	setStatus("กลับถึงจุดมาร์คแล้ว")
+end)
+
+scanModeBtn.MouseButton1Click:Connect(function()
+	AutoState.AutoScanSpawn = not AutoState.AutoScanSpawn
+	AutoState.CurrentTargetKey, AutoState.CurrentSpotSlot, AutoState.SpotStartTime = nil, nil, 0
+	refreshScanModeUI()
+	setStatus(AutoState.AutoScanSpawn and "สลับเป็นโหมดสแกนกรุพระลึกลับ" or "สลับเป็นโหมดวิ่งจุดเซฟ 1-9")
+end)
+
+saveSpotBtn.MouseButton1Click:Connect(function() saveSlotSpot(AutoState.SelectedSlot) end)
+
+tpSpotBtn.MouseButton1Click:Connect(function()
+	local cf = AutoState.SavedSpots[AutoState.SelectedSlot]
+	if not cf then setStatus(string.format("จุดที่ %d ยังไม่ได้เซฟ", AutoState.SelectedSlot)); return end
+	flyToPosition(cf.Position, string.format("ไปจุดที่ %d", AutoState.SelectedSlot))
+	AutoState.CurrentSpotSlot, AutoState.SpotStartTime = AutoState.SelectedSlot, os.clock()
+	setStatus(string.format("ถึงจุดที่ %d แล้ว", AutoState.SelectedSlot))
+end)
+
+toggleBtn.MouseButton1Click:Connect(toggleAutoState)
+quickToggleBtn.MouseButton1Click:Connect(toggleAutoState)
+
+resetBtn.MouseButton1Click:Connect(function()
+	AutoState.IsFlying, AutoState.IsSafeHealing, AutoState.SafeReturnCFrame, AutoState.PendingReturnToMark, AutoState.DigBonusTransitionUntil = false, false, nil, false, 0
+	AutoState.AutoKillSaming = false
+	AutoState.TrainModeActive = nil
+	refreshKillSamingUI()
+	AutoState.FarmedCount = 0
+	refreshCounterInfo()
+	resetBoardState()
+	AutoState.ClickedLensKeys = {}
+	releaseHeldKeys()
+	AutoState.Busy, AutoState.CurrentSpotSlot, AutoState.SpotStartTime, AutoState.CurrentTargetKey, AutoState.VisitedTargets = false, nil, 0, nil, {}
+	setStatus("รีเซ็ตตัวนับและปล่อยปุ่มค้างแล้ว")
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	AutoState.Enabled, AutoState.AutoKillSaming, AutoState.TrainModeActive, AutoState.IsFlying, AutoState.IsSafeHealing, AutoState.DigBonusTransitionUntil = false, false, nil, false, false, 0
+	releaseHeldKeys()
+	refreshToggleUI()
+	screenGui:Destroy()
+end)
